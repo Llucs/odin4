@@ -248,6 +248,12 @@ The odin4 project is actively maintained and developed with a production-oriente
 
 We welcome and encourage contributions from the community. Please refer to our [CONTRIBUTING.md](CONTRIBUTING.md) guide for detailed information on how to get involved, report bugs, suggest features, and submit pull requests.
 
+## Contributors
+
+<a href="https://github.com/Llucs/odin4/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=Llucs/odin4" />
+</a>
+
 ## License
 
 odin4 is licensed under the **Apache License 2.0**.
