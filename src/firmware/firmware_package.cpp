@@ -899,7 +899,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 partition_name = pit_part;
                 break;
             }
-            if (pit_part_s == base_name_sanitized) {
+            if (!pit_part.empty() && pit_part_s == base_name_sanitized) {
                 pit_entry = &entry;
                 partition_name = pit_part;
                 break;
@@ -944,7 +944,15 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         if (is_lz4) {
             bool compressed_ok = false;
             if (do_flash && usb_device.supports_compressed()) {
-                compressed_ok = usb_device.flash_partition_stream_compressed(file, data_size, *pit_entry, is_large, efs_clear, boot_update);
+                bool compressed_started = false;
+                compressed_ok = usb_device.flash_partition_stream_compressed(file, data_size, *pit_entry, is_large,
+                                                                             efs_clear, boot_update, &compressed_started);
+                if (!compressed_ok && compressed_started) {
+                    // The bootloader is already inside a compressed transfer; sending an uncompressed
+                    // request now would desynchronise the session. Stop instead of falling back.
+                    log_error("Compressed transfer failed after it had started; the session cannot be resumed.");
+                    return ExitCode::Protocol;
+                }
             }
             if (!compressed_ok) {
                 if (do_flash) {

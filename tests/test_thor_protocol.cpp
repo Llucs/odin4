@@ -164,7 +164,7 @@ void test_OdinProtocol_RqtPitComplete_Value() {
 REGISTER_TEST(OdinProtocol, RqtPitComplete_Value);
 
 void test_OdinProtocol_HandshakeStringSize() {
-    EXPECT_EQ(kOdinHandshakeUsbSize, 5u);
+    EXPECT_EQ(kOdinHandshakeUsbSize, 4u);
     EXPECT_EQ(kLokeResponseSize, 4u);
 }
 REGISTER_TEST(OdinProtocol, HandshakeStringSize);
@@ -186,3 +186,22 @@ void test_OdinProtocol_ResponseFromLe() {
     EXPECT_EQ(r.ack, 0);
 }
 REGISTER_TEST(OdinProtocol, ResponseFromLe);
+
+void test_OdinProtocol_InitTargetInfo_Decode() {
+    // Bits 16..30 = protocol version, bit 31 = compressed download support.
+    InitTargetInfo legacy;
+    legacy.ack_word = 0;
+    EXPECT_EQ(static_cast<int>(legacy.protocol()), 1);
+    EXPECT_EQ(legacy.supports_compressed_download(), false);
+
+    InitTargetInfo v3;
+    v3.ack_word = 0x00030000u;
+    EXPECT_EQ(static_cast<int>(v3.protocol()), 3);
+    EXPECT_EQ(v3.supports_compressed_download(), false);
+
+    InitTargetInfo v3c;
+    v3c.ack_word = 0x80030000u;
+    EXPECT_EQ(static_cast<int>(v3c.protocol()), 3);
+    EXPECT_EQ(v3c.supports_compressed_download(), true);
+}
+REGISTER_TEST(OdinProtocol, InitTargetInfo_Decode);

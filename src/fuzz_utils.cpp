@@ -44,7 +44,7 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
     }
 
     pit_table.entry_count = read_u32(4);
-    if (pit_table.entry_count == 0 || pit_table.entry_count > 512) {
+    if (pit_table.entry_count == 0 || pit_table.entry_count > 8192) {
         return false;
     }
 
@@ -62,18 +62,6 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
 
     pit_table.entries.clear();
     pit_table.entries.reserve(pit_table.entry_count);
-
-    auto extract_field = [](const char* field, size_t max_len) -> std::string {
-        size_t n = 0;
-        while (n < max_len && field[n] != '\0') {
-            ++n;
-        }
-        std::string s(field, n);
-        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
-            s.pop_back();
-        }
-        return s;
-    };
 
     std::unordered_set<uint32_t> seen_identifiers;
 
@@ -93,17 +81,9 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
         std::memcpy(e.file_name, pit_data.data() + off + 68, 32);
         std::memcpy(e.fota_name, pit_data.data() + off + 100, 32);
 
-        const std::string part_name = extract_field(e.partition_name, 32);
-
-        if (part_name.empty()) {
-            return false;
-        }
-        if (e.identifier == 0) {
-            return false;
-        }
-        if (!seen_identifiers.insert(e.identifier).second) {
-            return false;
-        }
+        // Mirrors parse_pit_bytes(): empty names, identifier 0 and duplicate identifiers are accepted
+        // (as Heimdall's PitData::Unpack does).
+        (void) seen_identifiers.insert(e.identifier);
 
         pit_table.entries.push_back(e);
     }

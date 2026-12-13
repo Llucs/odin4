@@ -82,6 +82,39 @@ auto parse_lz4_frame_header(std::istream& stream) -> Lz4FrameInfo {
     return info;
 }
 
+// Builds the 32-byte argument block of the end-of-sequence request (0x66/3 and 0x66/7). Layout is
+// byte-for-byte what Heimdall packs in EndPhoneFileTransferPacket / EndModemFileTransferPacket:
+//   [0] destination (0 = phone/AP, 1 = modem/CP)   [1] sequence byte count
+//   [2] "unknown1", always 0 in Heimdall            [3] device type from the PIT
+//   AP: [4] partition identifier, [5] end-of-file;  CP: [4] end-of-file
+// The EFS-clear / bootloader-update words ([6], [7]) are only set for AP and stay 0 unless requested.
+auto build_end_sequence_payload(const PitEntry& pit_entry, uint32_t size, uint32_t is_last, bool efs_clear,
+                                bool boot_update) -> std::vector<unsigned char> {
+    std::vector<unsigned char> payload(32, 0);
+    auto w32 = [&](size_t off, uint32_t v) {
+        uint32_t le = h_to_le32(v);
+        std::memcpy(payload.data() + off, &le, sizeof(le));
+    };
+    const uint32_t end_of_file = (is_last != 0U) ? 1U : 0U;
+    if (pit_entry.binary_type == 1) {
+        w32(0, 0x01);
+        w32(4, size);
+        w32(8, 0U);
+        w32(12, pit_entry.device_type);
+        w32(16, end_of_file);
+    } else {
+        w32(0, 0x00);
+        w32(4, size);
+        w32(8, 0U);
+        w32(12, pit_entry.device_type);
+        w32(16, pit_entry.identifier);
+        w32(20, end_of_file);
+        w32(24, efs_clear ? 1U : 0U);
+        w32(28, boot_update ? 1U : 0U);
+    }
+    return payload;
+}
+
 } // anonymous namespace
 
 auto UsbDevice::begin_session() -> bool {
@@ -118,7 +151,7 @@ static auto parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char
     }
 
     pit_table.entry_count = read_u32(4);
-    if (pit_table.entry_count == 0 || pit_table.entry_count > 512) {
+    if (pit_table.entry_count == 0 || pit_table.entry_count > 8192) {
         log_error(std::format("Invalid PIT entry count: {}", pit_table.entry_count));
         return false;
     }
@@ -176,10 +209,9 @@ static auto parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char
         const std::string part_name = extract_field(e.partition_name, 32);
         const std::string file_name = extract_field(e.file_name, 32);
 
-        if (part_name.empty()) {
-            log_error(std::format("PIT entry {} has an empty partition name", i));
-            return false;
-        }
+        // Heimdall's PitData::Unpack accepts any entry; empty names and identifier 0 (primary bootloader
+        // on older devices) occur in real PITs, so they are not errors. Unnamed entries are simply never
+        // matched to a firmware file (see process_tar_file).
         if (!is_valid_pit_string(part_name)) {
             log_error(std::format("PIT entry {} has an invalid partition name: '{}'", i, part_name));
             return false;
@@ -189,13 +221,8 @@ static auto parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char
             return false;
         }
 
-        if (e.identifier == 0) {
-            log_error(std::format("PIT entry {} has an invalid identifier (0)", i));
-            return false;
-        }
         if (!seen_identifiers.insert(e.identifier).second) {
-            log_error(std::format("PIT contains duplicate partition identifier: {}", e.identifier));
-            return false;
+            log_warn(std::format("PIT contains duplicate partition identifier: {}", e.identifier));
         }
 
         if (e.block_count != 0) {
@@ -265,8 +292,7 @@ auto UsbDevice::odin_handshake() -> bool {
     return true;
 }
 
-auto UsbDevice::odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
-                             std::vector<unsigned char>& rsp, int timeout_ms, int read_attempts) -> bool {
+auto UsbDevice::odin_send_request(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size) -> bool {
     std::vector<unsigned char> buf(1024, 0);
     uint32_t le_cmd = h_to_le32(cmd);
     uint32_t le_sub = h_to_le32(subcmd);
@@ -279,7 +305,12 @@ auto UsbDevice::odin_command(uint32_t cmd, uint32_t subcmd, const void* payload,
         }
         std::memcpy(buf.data() + 8, payload, payload_size);
     }
-    if (!bulk_write_all(buf.data(), buf.size(), USB_TIMEOUT_CONTROL)) return false;
+    return bulk_write_all(buf.data(), buf.size(), USB_TIMEOUT_CONTROL);
+}
+
+auto UsbDevice::odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
+                             std::vector<unsigned char>& rsp, int timeout_ms, int read_attempts) -> bool {
+    if (!odin_send_request(cmd, subcmd, payload, payload_size)) return false;
 
     rsp.assign(512, 0);
     int read_len = 0;
@@ -327,7 +358,7 @@ auto UsbDevice::receive_empty_transfer() -> bool {
 }
 
 auto UsbDevice::odin_fail_check(const std::vector<unsigned char>& rsp, const std::string& context,
-                                bool allow_progress, int32_t expected_id) -> bool {
+                                int32_t expected_id, bool require_zero_ack) -> bool {
     if (rsp.size() < 8) return false;
 
     int32_t id = 0;
@@ -342,31 +373,31 @@ auto UsbDevice::odin_fail_check(const std::vector<unsigned char>& rsp, const std
         return false;
     }
 
-    if (expected_id != -1 && id != expected_id) {
-        log_error(std::format("{} failed: unexpected id 0x{:08X}, expected 0x{:08X}", context, id, expected_id));
+    // Heimdall rejects any reply whose id is not the one it expects. Without this a stale or
+    // out-of-order reply would be taken for the answer to the current request.
+    if (id != expected_id) {
+        log_error(std::format("{} failed: unexpected id 0x{:08X}, expected 0x{:08X}", context,
+                              static_cast<uint32_t>(id), static_cast<uint32_t>(expected_id)));
         return false;
     }
 
     if (code < 0) {
-        std::string suffix;
-        if (allow_progress) {
-            switch (code) {
-            case -7: suffix = " (Ext4)"; break;
-            case -6: suffix = " (Size)"; break;
-            case -5: suffix = " (Auth)"; break;
-            case -4: suffix = " (Write)"; break;
-            case -3: suffix = " (Erase)"; break;
-            case -2: suffix = " (WP)"; break;
-            default: break;
-            }
+        const char* suffix = "";
+        switch (code) {
+        case -7: suffix = " (Ext4)"; break;
+        case -6: suffix = " (Size)"; break;
+        case -5: suffix = " (Auth)"; break;
+        case -4: suffix = " (Write)"; break;
+        case -3: suffix = " (Erase)"; break;
+        case -2: suffix = " (WP)"; break;
+        default: break;
         }
-
-        if (allow_progress && code >= -7 && code <= -2) {
-            log_info(std::format("{} progress code {}{}", context, code, suffix));
-            return true;
-        }
-
         log_error(std::format("{} failed with code {}{}", context, code, suffix));
+        return false;
+    }
+
+    if (require_zero_ack && code != 0) {
+        log_error(std::format("{} failed: unexpected ack {}, expected 0", context, code));
         return false;
     }
 
@@ -388,19 +419,24 @@ auto UsbDevice::odin_begin_session() -> bool {
         log_error("BeginSession failed with BOOTLOADER_FAIL");
         return false;
     }
+    if (id != 0x64) {
+        log_error(std::format("BeginSession failed: unexpected id 0x{:08X}, expected 0x64", static_cast<uint32_t>(id)));
+        return false;
+    }
 
-    uint32_t ack_raw = 0;
-    std::memcpy(&ack_raw, rsp.data() + 4, sizeof(ack_raw));
-    ack_raw = le32toh(ack_raw);
-    uint16_t ack_upper = static_cast<uint16_t>(ack_raw >> 16);
-    odin_supports_compressed = (ack_upper & 0x8000) != 0;
+    // The ack word carries flags (bit 31 may be set), so it must not go through the "negative ack
+    // is an error" check; it is decoded by InitTargetInfo only.
+    InitTargetInfo info;
+    std::memcpy(&info.ack_word, rsp.data() + 4, sizeof(info.ack_word));
+    info.ack_word = le32toh(info.ack_word);
+    odin_supports_compressed = info.supports_compressed_download();
 
-    uint16_t version = static_cast<uint16_t>(ack_upper & 0x7FFF);
+    const int version = static_cast<int>(info.protocol());
 
     if (version <= 1) {
         odin_flash_timeout_ms = 30000;
         odin_flash_packet_size = 131072;
-        odin_flash_sequence_count = 240;
+        odin_flash_sequence_count = 800; // Heimdall: kFileTransferSequenceMaxLengthDefault
     } else {
         odin_flash_timeout_ms = 120000;
         odin_flash_packet_size = 1048576;
@@ -408,7 +444,7 @@ auto UsbDevice::odin_begin_session() -> bool {
 
         uint32_t packet_size = h_to_le32(static_cast<uint32_t>(odin_flash_packet_size));
         if (!odin_command(0x64, 0x05, &packet_size, sizeof(packet_size), rsp, USB_TIMEOUT_CONTROL)) return false;
-        if (!odin_fail_check(rsp, "SendFilePartSize", false)) return false;
+        if (!odin_fail_check(rsp, "SendFilePartSize", 0x64, /*require_zero_ack=*/true)) return false;
     }
     return true;
 }
@@ -416,26 +452,28 @@ auto UsbDevice::odin_begin_session() -> bool {
 auto UsbDevice::odin_end_session() -> bool {
     std::vector<unsigned char> rsp;
     if (!odin_command(0x67, 0x00, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "EndSession", false);
+    return odin_fail_check(rsp, "EndSession", 0x67);
 }
 
 auto UsbDevice::odin_reboot() -> bool {
     std::vector<unsigned char> rsp;
     if (!odin_command(0x67, 0x01, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "Reboot", false);
+    return odin_fail_check(rsp, "Reboot", 0x67);
 }
 
 auto UsbDevice::odin_reboot_to_odin() -> bool {
     std::vector<unsigned char> rsp;
     if (!odin_command(0x67, 0x02, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "RebootToOdin", false);
+    return odin_fail_check(rsp, "RebootToOdin", 0x67);
 }
 
 auto UsbDevice::odin_request_device_type(std::string& out_type) -> bool {
     std::vector<unsigned char> rsp;
     // Older bootloaders do not implement this query; do not stall for a minute waiting for it.
     if (!odin_command(0x64, 0x01, nullptr, 0, rsp, USB_TIMEOUT_QUERY, 1)) return false;
-    if (rsp.size() < 12) return false;
+    // The reply is a plain 8-byte response box (id, ack); the value is the ack word at offset 4,
+    // exactly like Heimdall's SessionSetupResponse::GetResult().
+    if (rsp.size() < 8) return false;
 
     int32_t id = 0;
     std::memcpy(&id, rsp.data(), sizeof(id));
@@ -444,9 +482,13 @@ auto UsbDevice::odin_request_device_type(std::string& out_type) -> bool {
         log_error("DeviceType query failed with BOOTLOADER_FAIL");
         return false;
     }
+    if (id != 0x64) {
+        log_error(std::format("DeviceType query failed: unexpected id 0x{:08X}, expected 0x64", static_cast<uint32_t>(id)));
+        return false;
+    }
 
     uint32_t type_raw = 0;
-    std::memcpy(&type_raw, rsp.data() + 8, sizeof(type_raw));
+    std::memcpy(&type_raw, rsp.data() + 4, sizeof(type_raw));
     type_raw = le32toh(type_raw);
 
     // The bootloader returns a numeric code, not a model name; keep it numeric so it is never
@@ -459,95 +501,55 @@ auto UsbDevice::odin_set_total_bytes(uint64_t total_bytes) -> bool {
     std::vector<unsigned char> rsp;
     uint64_t le_total = h_to_le64(total_bytes);
     if (!odin_command(0x64, 0x02, &le_total, sizeof(le_total), rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "SetTotalBytes", false);
-}
-
-auto UsbDevice::odin_reset_flash_count() -> bool {
-    std::vector<unsigned char> rsp;
-    // Best effort: Heimdall never sends this, and a bootloader that ignores it must not turn an
-    // already completed transfer into a failure (or stall for a minute).
-    if (!odin_command(0x64, 0x01, nullptr, 0, rsp, USB_TIMEOUT_QUERY, 1)) {
-        log_warn("ResetFlashCount got no reply; continuing.");
-        return true;
-    }
-    return odin_fail_check(rsp, "ResetFlashCount", false);
+    return odin_fail_check(rsp, "SetTotalBytes", 0x64, /*require_zero_ack=*/true);
 }
 
 auto UsbDevice::odin_request_file_flash() -> bool {
     std::vector<unsigned char> rsp;
     if (!odin_command(0x66, 0x00, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "RequestFileFlash", false);
+    return odin_fail_check(rsp, "RequestFileFlash", 0x66);
 }
 
 auto UsbDevice::odin_request_sequence_flash(uint32_t aligned_size) -> bool {
     std::vector<unsigned char> rsp;
     uint32_t le_sz = h_to_le32(aligned_size);
     if (!odin_command(0x66, 0x02, &le_sz, sizeof(le_sz), rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "RequestSequenceFlash", false);
-}
-
-auto UsbDevice::odin_request_file_flash_compressed() -> bool {
-    std::vector<unsigned char> rsp;
-    if (!odin_command(0x66, 0x05, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "RequestFileFlashCompressed", false);
+    return odin_fail_check(rsp, "RequestSequenceFlash", 0x66);
 }
 
 auto UsbDevice::odin_request_sequence_flash_compressed(uint32_t compressed_size) -> bool {
     std::vector<unsigned char> rsp;
     uint32_t le_sz = h_to_le32(compressed_size);
     if (!odin_command(0x66, 0x06, &le_sz, sizeof(le_sz), rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "RequestSequenceFlashCompressed", false);
+    return odin_fail_check(rsp, "RequestSequenceFlashCompressed", 0x66);
 }
 
 auto UsbDevice::odin_end_sequence_flash_compressed(const PitEntry& pit_entry, uint32_t compressed_size, uint32_t is_last,
                                                    bool efs_clear, bool boot_update) -> bool {
     std::vector<unsigned char> rsp;
-    std::vector<unsigned char> payload(64, 0);
-
-    auto w32 = [&](size_t off, uint32_t v) {
-        uint32_t le = h_to_le32(v);
-        std::memcpy(payload.data() + off, &le, sizeof(le));
-    };
-
-    if (pit_entry.binary_type == 1) {
-        w32(0, 0x01);
-        w32(4, compressed_size);
-        w32(8, pit_entry.binary_type);
-        w32(12, pit_entry.device_type);
-        w32(16, (is_last != 0U) ? 1U : 0U); // end-of-file flag, as in Heimdall's modem packet
-        w32(20, 0U);
-        w32(24, 0U);
-        w32(28, 0U);
-    } else {
-        w32(0, 0x00);
-        w32(4, compressed_size);
-        w32(8, pit_entry.binary_type);
-        w32(12, pit_entry.device_type);
-        w32(16, pit_entry.identifier);
-        w32(20, (is_last != 0U) ? 1U : 0U);
-        w32(24, efs_clear ? 1U : 0U);
-        w32(28, boot_update ? 1U : 0U);
-    }
+    const std::vector<unsigned char> payload =
+        build_end_sequence_payload(pit_entry, compressed_size, is_last, efs_clear, boot_update);
 
     send_empty_transfer();
 
-    if (!odin_command(0x66, 0x07, payload.data(), 32, rsp, odin_flash_timeout_ms)) return false;
+    if (!odin_command(0x66, 0x07, payload.data(), payload.size(), rsp, odin_flash_timeout_ms)) return false;
 
-    if (!receive_empty_transfer()) {
-        log_warn("EndSequenceFlashCompressed: ZLP receive unexpected");
-    }
-
-    return odin_fail_check(rsp, "EndSequenceFlashCompressed", true);
+    return odin_fail_check(rsp, "EndSequenceFlashCompressed", 0x66);
 }
 
-auto UsbDevice::odin_send_file_part_and_ack(const unsigned char* data, size_t size, uint32_t expected_index) -> bool {
-    if (!bulk_write_all(data, size, odin_flash_timeout_ms)) return false;
+auto UsbDevice::odin_send_file_part_and_ack(const unsigned char* data, size_t size, uint32_t expected_index,
+                                            bool zlp_before) -> bool {
+    // Heimdall (SendFile) puts the empty transfer *before* every part except the first of a sequence and
+    // none after it; the end-of-sequence request then carries its own before/after pair.
+    if (zlp_before) send_empty_transfer();
+    if (!bulk_write_all(data, size, odin_flash_timeout_ms, /*terminate_with_zlp=*/false)) return false;
 
     std::vector<unsigned char> rsp(8, 0);
     int actual = 0;
     if (!bulk_read_once(rsp.data(), rsp.size(), &actual, odin_flash_timeout_ms)) return false;
     if (actual != 8) return false;
-    if (!odin_fail_check(rsp, "SendFilePart", false)) return false;
+    // The part reply echoes id 0 (Heimdall: kResponseTypeSendFilePart) with the part index in the ack.
+    if (!odin_fail_check(rsp, "SendFilePart", 0x00)) return false;
 
     int32_t idx = 0;
     std::memcpy(&idx, rsp.data() + 4, sizeof(idx));
@@ -563,42 +565,15 @@ auto UsbDevice::odin_send_file_part_and_ack(const unsigned char* data, size_t si
 auto UsbDevice::odin_end_sequence_flash(const PitEntry& pit_entry, uint32_t real_size, uint32_t is_last,
                                         bool efs_clear, bool boot_update) -> bool {
     std::vector<unsigned char> rsp;
-    std::vector<unsigned char> payload(64, 0);
-
-    auto w32 = [&](size_t off, uint32_t v) {
-        uint32_t le = h_to_le32(v);
-        std::memcpy(payload.data() + off, &le, sizeof(le));
-    };
-
-    if (pit_entry.binary_type == 1) {
-        w32(0, 0x01);
-        w32(4, real_size);
-        w32(8, pit_entry.binary_type);
-        w32(12, pit_entry.device_type);
-        w32(16, (is_last != 0U) ? 1U : 0U); // end-of-file flag, as in Heimdall's modem packet
-        w32(20, 0U);
-        w32(24, 0U);
-        w32(28, 0U);
-    } else {
-        w32(0, 0x00);
-        w32(4, real_size);
-        w32(8, pit_entry.binary_type);
-        w32(12, pit_entry.device_type);
-        w32(16, pit_entry.identifier);
-        w32(20, (is_last != 0U) ? 1U : 0U);
-        w32(24, efs_clear ? 1U : 0U);
-        w32(28, boot_update ? 1U : 0U);
-    }
+    const std::vector<unsigned char> payload =
+        build_end_sequence_payload(pit_entry, real_size, is_last, efs_clear, boot_update);
 
     send_empty_transfer();
 
-    if (!odin_command(0x66, 0x03, payload.data(), 32, rsp, odin_flash_timeout_ms)) return false;
+    if (!odin_command(0x66, 0x03, payload.data(), payload.size(), rsp, odin_flash_timeout_ms)) return false;
 
-    if (!receive_empty_transfer()) {
-        log_warn("EndSequenceFlash: ZLP receive unexpected");
-    }
-
-    return odin_fail_check(rsp, "EndSequenceFlash", true);
+    // Negative acks (-2 WP, -3 Erase, -4 Write, -5 Auth, -6 Size, -7 Ext4) are real failures.
+    return odin_fail_check(rsp, "EndSequenceFlash", 0x66);
 }
 
 auto UsbDevice::odin_send_pit(const std::vector<unsigned char>& pit_data) -> bool {
@@ -611,31 +586,44 @@ auto UsbDevice::odin_send_pit(const std::vector<unsigned char>& pit_data) -> boo
         return false;
     }
 
+    // Heimdall (SendPitData) pads the PIT with zeros to a multiple of 4096 bytes and uses the padded
+    // size in both the "part" and the "end" request.
+    constexpr size_t kPitPadding = 4096;
+    std::vector<unsigned char> padded(pit_data);
+    padded.resize(((pit_data.size() + kPitPadding - 1) / kPitPadding) * kPitPadding, 0);
+    if (padded.size() > 0x7FFFFFFFUL) {
+        log_error("PIT data too large");
+        return false;
+    }
+
     std::vector<unsigned char> rsp;
 
+    // 0x65/0: begin PIT flash
     if (!odin_command(0x65, 0x00, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) return false;
-    if (!odin_fail_check(rsp, "PitSendSet", false)) return false;
+    if (!odin_fail_check(rsp, "PitSendBegin", 0x65)) return false;
 
-    uint32_t pit_size_le = h_to_le32(static_cast<uint32_t>(pit_data.size()));
-    if (!odin_command(0x65, 0x01, &pit_size_le, sizeof(pit_size_le), rsp, USB_TIMEOUT_CONTROL)) return false;
-    if (!odin_fail_check(rsp, "PitSendStart", false)) return false;
+    // 0x65/2: PIT part (size). 0x65/1 is the *dump* request, not part of the flash sequence.
+    uint32_t pit_size_le = h_to_le32(static_cast<uint32_t>(padded.size()));
+    if (!odin_command(0x65, 0x02, &pit_size_le, sizeof(pit_size_le), rsp, USB_TIMEOUT_CONTROL)) return false;
+    if (!odin_fail_check(rsp, "PitSendPart", 0x65)) return false;
 
-    if (!bulk_write_all(pit_data.data(), pit_data.size(), USB_TIMEOUT_CONTROL)) return false;
+    if (!bulk_write_all(padded.data(), padded.size(), USB_TIMEOUT_CONTROL)) return false;
 
     rsp.assign(512, 0);
     int got = 0;
     if (!bulk_read_once(rsp.data(), rsp.size(), &got, USB_TIMEOUT_CONTROL)) return false;
     rsp.resize(static_cast<size_t>(got));
-    if (!odin_fail_check(rsp, "PitSendAck", false)) return false;
+    if (!odin_fail_check(rsp, "PitSendAck", 0x65)) return false;
 
-    if (!odin_command(0x65, 0x02, &pit_size_le, sizeof(pit_size_le), rsp, USB_TIMEOUT_CONTROL)) return false;
-    return odin_fail_check(rsp, "PitSendComplete", false);
+    // 0x65/3: end PIT transfer (size)
+    if (!odin_command(0x65, 0x03, &pit_size_le, sizeof(pit_size_le), rsp, USB_TIMEOUT_CONTROL)) return false;
+    return odin_fail_check(rsp, "PitSendComplete", 0x65);
 }
 
 auto UsbDevice::odin_dump_pit(std::vector<unsigned char>& pit_out) -> bool {
     std::vector<unsigned char> rsp;
     if (!odin_command(0x65, 0x01, nullptr, 0, rsp, 5000)) return false;
-    if (!odin_fail_check(rsp, "RequestPitDump", false)) return false;
+    if (!odin_fail_check(rsp, "RequestPitDump", 0x65)) return false;
 
     uint32_t size = 0;
     std::memcpy(&size, rsp.data() + 4, sizeof(size));
@@ -651,22 +639,28 @@ auto UsbDevice::odin_dump_pit(std::vector<unsigned char>& pit_out) -> bool {
 
     for (uint32_t i = 0; i < blocks; ++i) {
         uint32_t le_i = h_to_le32(i);
-        if (!odin_command(0x65, 0x02, &le_i, sizeof(le_i), rsp, 5000)) return false;
-        if (rsp.size() < 8) return false;
+        if (!odin_send_request(0x65, 0x02, &le_i, sizeof(le_i))) return false;
 
-        size_t off = static_cast<size_t>(i) * block;
-        size_t copy = std::min({rsp.size(), pit_out.size() - off, static_cast<size_t>(block)});
-        if (copy == 0) return false;
-        std::memcpy(pit_out.data() + off, rsp.data(), copy);
+        // A PIT part is raw data, not a response box (Heimdall's ReceiveFilePartPacket has a variable
+        // size), so a short final block must be accepted instead of demanding at least 8 bytes.
+        const size_t off = static_cast<size_t>(i) * block;
+        const size_t want = std::min<size_t>(block, pit_out.size() - off);
+        rsp.assign(512, 0);
+        int got = 0;
+        if (!bulk_read_once(rsp.data(), rsp.size(), &got, 5000)) return false;
+        if (got <= 0 || static_cast<size_t>(got) < want) {
+            log_error(std::format("PIT part {} too short: expected {} bytes, got {}", i, want, got));
+            return false;
+        }
+        std::memcpy(pit_out.data() + off, rsp.data(), want);
     }
 
-    {
-        int actual = 0;
-        libusb_bulk_transfer(handle, endpoint_in, nullptr, 0, &actual, 100);
-    }
+    // Heimdall reads the trailing empty transfer after the last part (with a 1-byte buffer: WinUSB
+    // ignores zero-length reads).
+    (void) receive_empty_transfer();
 
     if (!odin_command(0x65, 0x03, nullptr, 0, rsp, 5000)) return false;
-    return odin_fail_check(rsp, "EndPitDump", false);
+    return odin_fail_check(rsp, "EndPitDump", 0x65);
 }
 
 auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, const PitEntry& pit_entry,
@@ -677,8 +671,13 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
         static_cast<uint64_t>(odin_flash_packet_size) * static_cast<uint64_t>(odin_flash_sequence_count);
     if (sequence_bytes == 0) return false;
 
+    if (size == 0) {
+        log_error("Image is empty (0 bytes); nothing to flash");
+        return false;
+    }
+
     const uint64_t sequences64 = (size + sequence_bytes - 1) / sequence_bytes;
-    if (sequences64 == 0 || sequences64 > 0xFFFFFFFFULL) {
+    if (sequences64 > 0xFFFFFFFFULL) {
         log_error("Too many legacy sequences for size: " + std::to_string(size));
         return false;
     }
@@ -722,7 +721,8 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
                 if (static_cast<size_t>(stream.gcount()) != to_read) return false;
             }
 
-            if (!odin_send_file_part_and_ack(part.data(), part.size(), expected_index++)) return false;
+            if (!odin_send_file_part_and_ack(part.data(), part.size(), expected_index, /*zlp_before=*/j > 0)) return false;
+            ++expected_index;
             total_sent += static_cast<uint64_t>(to_read);
         }
 
@@ -732,7 +732,7 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
         }
     }
 
-    return odin_reset_flash_count();
+    return true;
 }
 
 auto UsbDevice::build_lz4_decompressed_index(std::istream& stream, uint64_t compressed_size,
@@ -779,7 +779,9 @@ auto UsbDevice::build_lz4_decompressed_index(std::istream& stream, uint64_t comp
 
             if (dst_size > 0) {
                 decompressed_produced += dst_size;
-                index.emplace_back(compressed_consumed, decompressed_produced);
+                // Position = bytes LZ4F has actually consumed, not bytes read into in_buf (up to 1 MiB ahead).
+                const uint64_t consumed_pos = compressed_consumed - (src_size - src_consumed);
+                index.emplace_back(consumed_pos, decompressed_produced);
             }
 
             if (src_consumed > 0) {
@@ -824,7 +826,8 @@ static auto find_decomp_at_comp(const std::vector<std::pair<uint64_t,uint64_t>>&
 
 auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t compressed_size,
                                                     const PitEntry& pit_entry, bool large_partition,
-                                                    bool efs_clear, bool boot_update) -> bool {
+                                                    bool efs_clear, bool boot_update, bool* device_touched) -> bool {
+    if (device_touched != nullptr) *device_touched = false;
     std::streampos saved_pos = stream.tellg();
     if (saved_pos < 0) return false;
 
@@ -863,14 +866,17 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
     stream.seekg(saved_pos);
     if (!stream) return false;
 
-    if (!odin_request_file_flash_compressed()) return false;
-
     const uint64_t sequence_bytes =
         static_cast<uint64_t>(odin_flash_packet_size) * static_cast<uint64_t>(odin_flash_sequence_count);
     if (sequence_bytes == 0) return false;
 
+    if (compressed_size == 0) {
+        log_error("Compressed image is empty (0 bytes); nothing to flash");
+        return false;
+    }
+
     const uint64_t sequences64 = (compressed_size + sequence_bytes - 1) / sequence_bytes;
-    if (sequences64 == 0 || sequences64 > 0xFFFFFFFFULL) {
+    if (sequences64 > 0xFFFFFFFFULL) {
         log_error("Too many compressed sequences for size: " + std::to_string(compressed_size));
         return false;
     }
@@ -883,10 +889,50 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
         return false;
     }
 
+    // Work out the decompressed size of every sequence before the device is touched, so that an
+    // inconsistent index is reported while the caller can still fall back to the uncompressed path.
+    std::vector<uint32_t> seq_decomp_sizes(sequences, 0);
+    {
+        uint64_t prev_decomp = 0;
+        for (uint32_t i = 0; i < sequences; ++i) {
+            const bool last = (i + 1 == sequences);
+            const uint64_t compressed_end = std::min<uint64_t>(static_cast<uint64_t>(i + 1) * sequence_bytes, compressed_size);
+            uint64_t decomp_end = last ? total_decompressed : find_decomp_at_comp(decomp_index, compressed_end);
+            if (decomp_end <= prev_decomp) {
+                log_error(std::format("LZ4 index gives no decompressed data for sequence {} of {}", i + 1, sequences));
+                return false;
+            }
+            uint64_t this_seq_decomp = decomp_end - prev_decomp;
+            prev_decomp = decomp_end;
+
+            if (large_partition) {
+                const uint64_t rem = this_seq_decomp % 512;
+                if (rem != 0) this_seq_decomp += 512 - rem;
+            }
+            if (this_seq_decomp > 0xFFFFFFFFULL) {
+                log_error("Decompressed sequence size does not fit in 32 bits");
+                return false;
+            }
+            seq_decomp_sizes[i] = static_cast<uint32_t>(this_seq_decomp);
+        }
+    }
+
+    // Ask the bootloader to switch to compressed mode. A clean rejection (a reply arrived and it was an
+    // error) leaves the session in sync, so the caller may fall back to the uncompressed path. A missing
+    // or garbled reply does not, so it counts as "device touched".
+    {
+        std::vector<unsigned char> rsp;
+        if (!odin_command(0x66, 0x05, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) {
+            if (device_touched != nullptr) *device_touched = true;
+            return false;
+        }
+        if (!odin_fail_check(rsp, "RequestFileFlashCompressed", 0x66)) return false;
+        if (device_touched != nullptr) *device_touched = true;
+    }
+
     uint64_t total_sent = 0;
     std::vector<unsigned char> buf(static_cast<size_t>(odin_flash_packet_size), 0);
 
-    uint64_t prev_decomp = 0;
     for (uint32_t i = 0; i < sequences; ++i) {
         const bool last = (i + 1 == sequences);
         const uint32_t seq_size = last ? static_cast<uint32_t>(last_seq64) : static_cast<uint32_t>(sequence_bytes);
@@ -902,31 +948,14 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
 
             std::fill(buf.begin() + static_cast<ptrdiff_t>(to_read), buf.end(), 0);
 
-            if (!odin_send_file_part_and_ack(buf.data(), buf.size(), expected_index++)) return false;
+            if (!odin_send_file_part_and_ack(buf.data(), buf.size(), expected_index, /*zlp_before=*/expected_index > 0)) return false;
+            ++expected_index;
             total_sent += to_read;
             remaining -= to_read;
         }
 
-        uint64_t decomp_at_end = find_decomp_at_comp(decomp_index, total_sent);
-        uint64_t this_seq_decomp = decomp_at_end - prev_decomp;
-        prev_decomp = decomp_at_end;
-
-        if (last) {
-            this_seq_decomp = total_decompressed - prev_decomp + this_seq_decomp;
-        }
-        if (this_seq_decomp == 0) this_seq_decomp = std::min<uint64_t>(total_decompressed, 0xFFFFFFFFULL);
-
-        if (large_partition) {
-            uint64_t rem = this_seq_decomp % 512;
-            if (rem != 0) this_seq_decomp += 512 - rem;
-        }
-
-        if (this_seq_decomp > 0xFFFFFFFFULL) {
-            log_error("Decompressed sequence size does not fit in 32 bits");
-            return false;
-        }
-        if (!odin_end_sequence_flash_compressed(pit_entry, static_cast<uint32_t>(this_seq_decomp), last ? 1U : 0U, efs_clear, boot_update)) return false;
+        if (!odin_end_sequence_flash_compressed(pit_entry, seq_decomp_sizes[i], last ? 1U : 0U, efs_clear, boot_update)) return false;
     }
 
-    return odin_reset_flash_count();
+    return true;
 }
