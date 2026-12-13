@@ -139,6 +139,20 @@ static void print_access_hint() {
     log_info("Then reload udev rules and reconnect the device.");
 }
 
+// ExitCode (internal, odin_types.h) and OdinExitCode (public, odin4.h) have different numeric values,
+// so a plain static_cast reported e.g. a firmware error as a PIT error. Map by meaning instead.
+static auto to_public_exit_code(ExitCode rc) -> OdinExitCode {
+    switch (rc) {
+    case ExitCode::Success: return OdinExitCode::Success;
+    case ExitCode::Usage: return OdinExitCode::Usage;
+    case ExitCode::Usb: return OdinExitCode::Usb;
+    case ExitCode::Firmware: return OdinExitCode::Firmware;
+    case ExitCode::Pit: return OdinExitCode::Pit;
+    case ExitCode::Protocol: return OdinExitCode::Protocol;
+    }
+    return OdinExitCode::Unknown;
+}
+
 static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
     /*
      * Execute one complete flashing session for a single target device.
@@ -197,17 +211,10 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
             return OdinExitCode::Pit;
         }
 
-        PitTable pit;
-        if (!usb.request_pit(pit)) {
-            log_error("Failed to retrieve or parse PIT from device.");
-            usb.end_session();
-            return OdinExitCode::Pit;
-        }
-        log_info(std::format("PIT received with {} entries.", pit.entries.size()));
-
         const std::vector<std::pair<std::string, std::string>> archives = {
             {"BL", cfg.bootloader}, {"AP", cfg.ap}, {"CP", cfg.cp}, {"CSC", cfg.csc}, {"UMS", cfg.ums}};
 
+        // Same order as Heimdall (FlashAction::Execute): total transfer size first, then the PIT.
         {
             uint64_t total_bytes = 0;
             for (const auto& item : archives) {
@@ -223,6 +230,14 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
             }
         }
 
+        PitTable pit;
+        if (!usb.request_pit(pit)) {
+            log_error("Failed to retrieve or parse PIT from device.");
+            usb.end_session();
+            return OdinExitCode::Pit;
+        }
+        log_info(std::format("PIT received with {} entries.", pit.entries.size()));
+
         for (const auto& item : archives) {
             if (item.second.empty()) {
                 continue;
@@ -233,7 +248,7 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
                     log_error("Flash stopped. Restart the device into Download Mode before trying again.");
                 }
                 usb.end_session();
-                return static_cast<OdinExitCode>(rc);
+                return to_public_exit_code(rc);
             }
         }
 
@@ -245,6 +260,19 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
         // The device stays in Download Mode after a check; reset the link so the next run can talk to it.
         if (cfg.dry_run) {
             (void) usb.reset_link();
+        }
+    }
+
+    // --reboot / --redownload on their own: Heimdall always runs begin session -> end session -> reboot,
+    // so open and close a session instead of sending the control word to a device that never began one.
+    if (!cfg.dry_run && !has_any_firmware_files(cfg) && (cfg.reboot || cfg.redownload)) {
+        if (!usb.begin_session()) {
+            log_error("Failed to begin session.");
+            return OdinExitCode::Protocol;
+        }
+        if (!usb.end_session()) {
+            log_error("Failed to end session.");
+            return OdinExitCode::Protocol;
         }
     }
 
