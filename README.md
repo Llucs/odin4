@@ -1,11 +1,5 @@
 <p align="center">  
-  <img src="docs/assets/logo.png" width="170" alt="odin4 logo">  
-</p>  
-  
-<h1 align="center">odin4</h1>  
-  
-<p align="center">  
-  Modern Samsung firmware flashing tool for Linux  
+  <img src="docs/assets/banner.png" width="800" alt="odin4 – Modern Samsung firmware flashing tool for Linux">  
 </p>  
   
 <p align="center">  
