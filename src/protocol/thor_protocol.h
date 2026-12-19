@@ -103,18 +103,21 @@ enum class ProtocolVersion : int16_t {
     PROTOCOL_VER5 = 5,
 };
 
-// InitTargetInfo extracted from the ack word returned by RQT_INIT_TARGET
+// InitTargetInfo extracted from the ack word returned by RQT_INIT_TARGET.
+// This is the single place that decodes the word; odin_begin_session() uses it. Layout as
+// implemented by the host code: bits 16..30 = bootloader protocol version, bit 31 = compressed
+// download support. (Heimdall only tests the whole word against zero.)
 struct InitTargetInfo {
     uint32_t ack_word = 0;
 
     ProtocolVersion protocol() const noexcept {
-        auto raw = static_cast<uint16_t>((ack_word >> 16) & 0xFFFFu);
+        auto raw = static_cast<uint16_t>((ack_word >> 16) & 0x7FFFu);
         if (raw == 0) return ProtocolVersion::PROTOCOL_VER1;
         return static_cast<ProtocolVersion>(static_cast<int16_t>(raw));
     }
 
     bool supports_compressed_download() const noexcept {
-        return (ack_word & 0x8000u) != 0;
+        return (ack_word & 0x80000000u) != 0;
     }
 };
 
@@ -122,10 +125,10 @@ struct InitTargetInfo {
 constexpr int32_t BOOTLOADER_FAIL = -1; // 0xFFFFFFFF
 
 // Handshake magic strings (exact byte counts)
-constexpr char kOdinHandshakeUsb[] = { 'O', 'D', 'I', 'N', '\0' }; // 5 bytes
+constexpr char kOdinHandshakeUsb[] = { 'O', 'D', 'I', 'N' };        // 4 bytes (no terminator on the wire)
 constexpr char kLokeResponse[]     = { 'L', 'O', 'K', 'E' };        // 4 bytes
 
-constexpr std::size_t kOdinHandshakeUsbSize = 5;
+constexpr std::size_t kOdinHandshakeUsbSize = 4;
 constexpr std::size_t kLokeResponseSize     = 4;
 
 // PIT download chunk size (used for legacy protocol)
