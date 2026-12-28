@@ -844,7 +844,9 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         // expose). Keep every other unknown archive entry rejected by default.
         const bool is_root_pit = filename.find('/') == std::string::npos &&
                                  ends_with_case_insensitive(filename_lower, ".pit");
-        if (filename_lower == "meta-data/fota.zip" || is_root_pit) {
+        const bool is_package_metadata = filename_lower == "meta-data/fota.zip" ||
+                                         filename_lower == "meta-data/download-list.txt";
+        if (is_package_metadata || is_root_pit) {
             log_verbose("Skipping Samsung package metadata entry: " + filename);
             ec = skip_entry_data(data_size);
             if (ec != ExitCode::Success) {
