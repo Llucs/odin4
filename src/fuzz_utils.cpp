@@ -18,7 +18,6 @@
 #include "protocol/thor_protocol.h"
 #include <vector>
 #include <cstring>
-#include <unordered_set>
 
 // PIT parsing - extracted from usb_device.cpp for fuzzing
 // This duplicates the core logic to make it accessible without modifications
@@ -63,7 +62,6 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
     pit_table.entries.clear();
     pit_table.entries.reserve(pit_table.entry_count);
 
-    std::unordered_set<uint32_t> seen_identifiers;
 
     for (uint32_t i = 0; i < pit_table.entry_count; ++i) {
         const size_t off = pit_table.header_size + static_cast<size_t>(i) * entry_size;
@@ -82,9 +80,7 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
         std::memcpy(e.fota_name, pit_data.data() + off + 100, 32);
 
         // Mirrors parse_pit_bytes(): empty names, identifier 0 and duplicate identifiers are accepted
-        // (as Heimdall's PitData::Unpack does).
-        (void) seen_identifiers.insert(e.identifier);
-
+        // (as Heimdall's PitData::Unpack does), so nothing is rejected here.
         pit_table.entries.push_back(e);
     }
 
