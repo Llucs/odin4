@@ -96,7 +96,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          VERSION="$(grep -E 'ODIN4_VERSION' src/odin4.cpp | sed -E 's/.*"([^"]+)".*/\1/' | head -n 1)"
+          # Full version ("<number>-<sha>", or "<number>" outside a git checkout) comes from the
+          # same CMake logic the build uses, so artifacts and the binary always agree.
+          VERSION="$(cmake -DODIN4_SOURCE_DIR="$PWD" -P cmake/odin4_version.cmake)"
 
           SUFFIX="${{ inputs.suffix }}"
 

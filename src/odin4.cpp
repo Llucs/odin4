@@ -28,10 +28,19 @@
 #include <format>
 #include <filesystem>
 
-#define ODIN4_VERSION "7.3.1-ed47ba2"
+// Version number only. The short git SHA of the commit being built is supplied by CMake as the
+// ODIN4_GIT_SHA compile definition, so a git checkout reports "7.4.0-<sha>" and a source tarball
+// reports "7.4.0". Keep the composition in sync with cmake/odin4_version.cmake.
+#define ODIN4_VERSION "7.4.0"
+
+#if defined(ODIN4_GIT_SHA)
+#define ODIN4_VERSION_STRING ODIN4_VERSION "-" ODIN4_GIT_SHA
+#else
+#define ODIN4_VERSION_STRING ODIN4_VERSION
+#endif
 
 auto odin4_get_version() -> const char* {
-    return ODIN4_VERSION;
+    return ODIN4_VERSION_STRING;
 }
 
 void odin4_set_log_callback(OdinLogCallback callback) {

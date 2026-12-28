@@ -37,10 +37,8 @@ else()
     pkg_check_modules(CRYPTOPP REQUIRED libcrypto++)
 endif()
 
-file(STRINGS "${CMAKE_SOURCE_DIR}/src/odin4.cpp" ODIN_VERSION_LINE REGEX "#define ODIN4_VERSION")
-string(REGEX MATCH "\"[^\"]*\"" ODIN_VERSION_RAW "${ODIN_VERSION_LINE}")
-string(REPLACE "\"" "" ODIN_VERSION_CLEAN "${ODIN_VERSION_RAW}")
-string(REGEX MATCH "^[0-9]+" ODIN_SOVERSION "${ODIN_VERSION_CLEAN}")
+# The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
+include(cmake/odin4_version.cmake)
 
 add_library(lz4_lib STATIC
     lib/lz4/lz4.c
@@ -59,13 +57,21 @@ target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
 set_target_properties(odin4_shared PROPERTIES 
     OUTPUT_NAME "odin4" 
-    VERSION "${ODIN_VERSION_CLEAN}" 
-    SOVERSION "${ODIN_SOVERSION}"
+    VERSION "${ODIN4_VERSION_FULL}" 
+    SOVERSION "${ODIN4_SOVERSION}"
 )
 target_include_directories(odin4_shared PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_include_directories(odin4_shared PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB_INCLUDE_DIRS})
 
+# odin4_get_version() composes the reported version from these two definitions.
+if(ODIN4_GIT_SHA)
+    set(ODIN4_VERSION_COMPILE_DEFINITIONS "ODIN4_GIT_SHA=\"${ODIN4_GIT_SHA}\"")
+endif()
+
 foreach(target odin4_static odin4_shared)
+    if(ODIN4_VERSION_COMPILE_DEFINITIONS)
+        target_compile_definitions(${target} PRIVATE ${ODIN4_VERSION_COMPILE_DEFINITIONS})
+    endif()
     if (CRYPTOPP_USE_STATIC)
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIR})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_STATIC_LIB})
