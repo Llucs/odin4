@@ -1,24 +1,13 @@
 FROM gcr.io/oss-fuzz-base/base-builder@sha256:b2ac08d613b128064d77f5622ac363cbf6818329be6d3f1852a9728a998abd0a
 
-RUN apt-get update && apt-get install -y \
-    cmake \
-    ninja-build \
-    clang \
-    libc++-dev \
-    libc++abi-dev \
-    pkg-config \
-    libusb-1.0-0-dev \
-    libarchive-dev \
-    zlib1g-dev \
-    git
-
-RUN git clone --depth=1 https://github.com/weidai11/cryptopp.git /tmp/cryptopp && \
-    cd /tmp/cryptopp && \
-    make -j"$(nproc)" && \
-    make install && \
-    ldconfig
+# zip and python3 package the generated seed corpora. Nothing else is needed:
+# the targets link no system library beyond what the base image provides
+# (the logger is built without libusb, which the runner image does not have).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    zip && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY . $SRC/odin4
 WORKDIR $SRC/odin4
-
-COPY .clusterfuzzlite/build.sh /src/build.sh
+COPY .clusterfuzzlite/build.sh $SRC/build.sh

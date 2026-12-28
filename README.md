@@ -232,9 +232,11 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-The suite covers the Thor protocol helpers, PIT matching, the `.tar.md5`
-trailer parser, types and logging. Four ClusterFuzzLite targets
-(`tests/fuzz_*.cpp`) fuzz the PIT, Thor, LZ4 and TAR parsers in CI. There is
+The suite covers the Thor protocol helpers, PIT parsing and matching, the TAR
+and `.tar.md5` trailer parsers, types and logging. Four ClusterFuzzLite
+targets (`tests/fuzz_*.cpp`) fuzz the same PIT, Thor, LZ4 and TAR parsers
+production uses — code-change fuzzing on pull requests, batch fuzzing on a
+schedule, with AddressSanitizer and UndefinedBehaviorSanitizer. There is
 no automated test for real USB hardware — protocol changes need a device.
 
 ## Contributing

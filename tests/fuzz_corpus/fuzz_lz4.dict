@@ -1,0 +1,2 @@
+# LZ4 frame magic.
+magic="\x04\x22\x4d\x18"

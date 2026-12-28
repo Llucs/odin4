@@ -14,20 +14,24 @@
  * limitations under the License.
  */
 
-#include <cstdint>
-#include <cstddef>
-#include <cstring>
-#include <vector>
-#include "core/odin_types.h"
-#include "odin4/fuzz_utils.h"
+// Fuzzes the real PIT parser the USB path uses (odin4::pit::parse_pit_bytes).
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    try {
-        std::vector<unsigned char> pit_data(size);
-        std::memcpy(pit_data.data(), data, size);
-        PitTable pit_table;
-        fuzz_parse_pit_bytes(pit_table, pit_data);
-    } catch (...) {
-    }
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "core/logger.h"
+#include "core/odin_types.h"
+#include "protocol/pit_parse.h"
+
+extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/) {
+    set_log_level(LogLevel::Off);
+    return 0;
+}
+
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, std::size_t size) {
+    const std::vector<unsigned char> pit_data(data, data + size);
+    PitTable pit_table;
+    odin4::pit::parse_pit_bytes(pit_table, pit_data);
     return 0;
 }

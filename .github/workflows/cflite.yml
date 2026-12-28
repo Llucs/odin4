@@ -1,11 +1,13 @@
 name: ClusterFuzzLite
 
 on:
+  pull_request:
   push:
     branches: [ "main" ]
-  pull_request:
   schedule:
-    - cron: '0 0 * * 0'
+    # Batch fuzzing every 6 hours; corpus pruning and coverage once a day.
+    - cron: '0 0/6 * * *'
+    - cron: '30 3 * * *'
 
 permissions:
   contents: read
@@ -14,27 +16,138 @@ jobs:
   pr-fuzzing:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
+    concurrency:
+      group: ${{ github.workflow }}-pr-${{ matrix.sanitizer }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ address, undefined ]
     steps:
-      - name: Build Fuzzers
+      - name: Build Fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          language: c++
+          sanitizer: ${{ matrix.sanitizer }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run Fuzzers
+      - name: Run Fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 60
+          fuzz-seconds: 600
+          mode: 'code-change'
+          sanitizer: ${{ matrix.sanitizer }}
+          output-sarif: true
+          minimize-crashes: true
+          parallel-fuzzing: true
 
-  batch-fuzzing:
-    if: github.event_name != 'pull_request'
+  # Continuous build on main: lets PR fuzzing tell a newly introduced crash
+  # from one that was already there.
+  continuous-build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-build-${{ matrix.sanitizer }}-${{ github.ref }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ address, undefined ]
+    steps:
+      - name: Build Fuzzers (${{ matrix.sanitizer }})
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          language: c++
+          sanitizer: ${{ matrix.sanitizer }}
+          upload-build: true
 
+  # AddressSanitizer only: corpus artifacts are named per target, not per
+  # sanitizer, so two batch jobs would race to publish the same artifact
+  # and one corpus would be lost. UBSan still runs on PRs and in the
+  # continuous build.
+  batch-fuzzing:
+    if: github.event_name == 'schedule' && github.event.schedule == '0 0/6 * * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [ address ]
+    steps:
+      - name: Build Fuzzers (${{ matrix.sanitizer }})
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          language: c++
+          sanitizer: ${{ matrix.sanitizer }}
+
+      - name: Run Fuzzers (${{ matrix.sanitizer }})
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 3600
+          mode: 'batch'
+          sanitizer: ${{ matrix.sanitizer }}
+          output-sarif: true
+          minimize-crashes: true
+          parallel-fuzzing: true
+
+  # Daily corpus pruning: mandatory alongside batch fuzzing, keeps the corpus
+  # from filling with redundant inputs.
+  corpus-pruning:
+    if: github.event_name == 'schedule' && github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
     steps:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          language: c++
 
       - name: Run Fuzzers
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 300
+          fuzz-seconds: 600
+          mode: 'prune'
+          output-sarif: true
+
+  coverage:
+    if: github.event_name == 'schedule' && github.event.schedule == '30 3 * * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Build Fuzzers
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          language: c++
+          sanitizer: coverage
+
+      - name: Run Fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: 600
+          mode: 'coverage'
+          sanitizer: 'coverage'

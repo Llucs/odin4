@@ -1,0 +1,8 @@
+# PIT magic and common partition/file names.
+magic="\x76\x98\x34\x12"
+kw1="BOOT"
+kw2="SYSTEM"
+kw3="RECOVERY"
+kw4=".img"
+kw5=".img.lz4"
+kw6=".pit"

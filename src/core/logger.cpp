@@ -24,7 +24,9 @@
 #include <sstream>
 #include <chrono>
 #include "core/print_compat.h"
+#ifndef ODIN4_LOGGER_NO_LIBUSB
 #include <libusb.h>
+#endif
 
 namespace {
 std::ofstream g_log_stream;
@@ -67,6 +69,9 @@ auto level_tag(LogLevel lvl) -> const char* {
 }
 
 auto should_emit(LogLevel lvl) -> bool {
+    if (g_level == LogLevel::Off) {
+        return false;
+    }
     if (lvl == LogLevel::Error) {
         return true;
     }
@@ -102,7 +107,9 @@ void log_impl(LogLevel lvl, const std::string& msg, bool to_stderr) {
             cb(lvl, msg);
         }
     }
-    write_to_file(lvl, msg);
+    if (g_level != LogLevel::Off) {
+        write_to_file(lvl, msg);
+    }
 }
 } // namespace
 
@@ -135,7 +142,13 @@ void set_log_file(const std::string& path) {
 void log_error(const std::string& msg, int libusb_err) {
     std::string final_msg = msg;
     if (libusb_err != 0) {
+        // The fuzz targets build the logger without libusb (the ClusterFuzzLite
+        // runner image has no libusb.so); production always links it.
+#ifdef ODIN4_LOGGER_NO_LIBUSB
+        const char* err_name = nullptr;
+#else
         const char* err_name = libusb_error_name(libusb_err);
+#endif
         final_msg += " (libusb: ";
         final_msg += (err_name != nullptr) ? err_name : "unknown";
         final_msg += ")";
