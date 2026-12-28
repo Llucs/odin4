@@ -1,0 +1,9 @@
+# ustar magic, GNU/PAX markers and Samsung package names.
+kw1="ustar"
+kw2="././@LongLink"
+kw3="path="
+kw4="size="
+kw5="meta-data/fota.zip"
+kw6="meta-data/download-list.txt"
+kw7=".tar.md5"
+kw8=".img.lz4"

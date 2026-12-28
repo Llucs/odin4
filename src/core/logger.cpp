@@ -67,6 +67,9 @@ auto level_tag(LogLevel lvl) -> const char* {
 }
 
 auto should_emit(LogLevel lvl) -> bool {
+    if (g_level == LogLevel::Off) {
+        return false;
+    }
     if (lvl == LogLevel::Error) {
         return true;
     }
@@ -102,7 +105,9 @@ void log_impl(LogLevel lvl, const std::string& msg, bool to_stderr) {
             cb(lvl, msg);
         }
     }
-    write_to_file(lvl, msg);
+    if (g_level != LogLevel::Off) {
+        write_to_file(lvl, msg);
+    }
 }
 } // namespace
 

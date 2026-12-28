@@ -19,28 +19,11 @@
 #include <cstring>
 #include <string>
 
-namespace {
-
-LogLevel global_log_level = LogLevel::Info;
-
-}
-
-void set_log_callback(LogCallback) {}
-void set_log_level(LogLevel level) {
-    global_log_level = level;
-}
-auto get_log_level() -> LogLevel {
-    return global_log_level;
-}
-void set_log_file(const std::string&) {}
-void log_error(const std::string&, int) {}
-void log_warn(const std::string&) {}
-void log_info(const std::string&) {}
-void log_verbose(const std::string&) {}
-void log_debug(const std::string&) {}
-void log_hexdump(const std::string&, const void*, size_t) {}
+// The real logger (src/core/logger.cpp) is linked into the test binary, so
+// these tests exercise the production implementation, not a stub.
 
 void test_Logger_LogLevel_Values() {
+    EXPECT_EQ(static_cast<int>(LogLevel::Off), -1);
     EXPECT_EQ(static_cast<int>(LogLevel::Error), 0);
     EXPECT_EQ(static_cast<int>(LogLevel::Warn), 1);
     EXPECT_EQ(static_cast<int>(LogLevel::Info), 2);

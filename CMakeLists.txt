@@ -151,23 +151,33 @@ if(ODIN4_BUILD_TESTS)
         tests/test_logger.cpp
         tests/test_tar_md5_trailer.cpp
         tests/test_pit_match.cpp
+        tests/test_pit_parse.cpp
+        tests/test_tar_parse.cpp
+        src/protocol/pit_parse.cpp
+        src/firmware/tar_parse.cpp
+        src/core/logger.cpp
     )
     
     add_executable(odin4_tests ${ODIN4_TEST_SOURCES})
     set_target_properties(odin4_tests PROPERTIES OUTPUT_NAME "odin4_tests")
     target_include_directories(odin4_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_include_directories(odin4_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(odin4_tests PRIVATE ${LIBUSB_INCLUDE_DIRS})
+    target_link_libraries(odin4_tests PRIVATE ${LIBUSB_LIBRARIES})
     target_compile_options(odin4_tests PRIVATE -Wall -Wextra -Wno-cast-function-type)
     
     add_test(NAME odin4_tests COMMAND $<TARGET_FILE:odin4_tests>)
     list(APPEND ODIN4_ALL_TARGETS odin4_tests)
 endif()
 
-# Fuzz targets are built in .clusterfuzzlite/build.sh
-# The odin4_fuzz library provides PIT parsing for fuzzing
-
+# Fuzz targets are built in .clusterfuzzlite/build.sh from these same sources:
+# the real PIT/TAR parsers production uses, not copies. This target keeps them
+# compiling in a normal build; build.sh compiles them again with the
+# ClusterFuzzLite sanitizer flags.
 set(ODIN4_FUZZ_SOURCES
-    src/fuzz_utils.cpp
+    src/protocol/pit_parse.cpp
+    src/firmware/tar_parse.cpp
+    src/core/logger.cpp
     lib/lz4/lz4.c
     lib/lz4/lz4hc.c
     lib/lz4/lz4frame.c
@@ -175,9 +185,10 @@ set(ODIN4_FUZZ_SOURCES
 )
 
 add_library(odin4_fuzz STATIC ${ODIN4_FUZZ_SOURCES})
-target_include_directories(odin4_fuzz PUBLIC ${CMAKE_SOURCE_DIR}/include)
 target_include_directories(odin4_fuzz PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_include_directories(odin4_fuzz PUBLIC ${CMAKE_SOURCE_DIR}/lib)
+target_include_directories(odin4_fuzz PRIVATE ${LIBUSB_INCLUDE_DIRS})
+target_link_libraries(odin4_fuzz PUBLIC ${LIBUSB_LIBRARIES})
 
 foreach(target ${ODIN4_ALL_TARGETS})
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-cast-function-type)

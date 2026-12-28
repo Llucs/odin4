@@ -21,12 +21,13 @@
 #include <cstddef>
 #include <functional>
 
-enum class LogLevel : int { Error = 0, Warn = 1, Info = 2, Verbose = 3, Debug = 4 };
+enum class LogLevel : int { Off = -1, Error = 0, Warn = 1, Info = 2, Verbose = 3, Debug = 4 };
 
 using LogCallback = std::function<void(LogLevel, const std::string&)>;
 void set_log_callback(LogCallback cb);
 
-// Configure the console/file verbosity. Errors are always printed.
+// Configure the console/file verbosity. Errors are always printed unless the level is Off
+// (used by the fuzz targets, where a log line per input would drown the run).
 void set_log_level(LogLevel level);
 auto get_log_level() -> LogLevel;
 

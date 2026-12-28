@@ -1,65 +1,41 @@
-#!/bin/bash
-set -euxo pipefail
+#!/bin/bash -eu
+# ClusterFuzzLite build: compile the fuzz targets with the compiler and flags
+# ClusterFuzzLite provides ($CC/$CXX/$CFLAGS/$CXXFLAGS/$LIB_FUZZING_ENGINE), so
+# the sanitizer chosen in the workflow (address, undefined, coverage) is the
+# one that actually gets built. The targets link the real PIT/TAR parsers
+# production uses, not copies.
 
-export CC=clang
-export CXX=clang++
+cd "$SRC/odin4"
 
-export CXXFLAGS="-O1 -g -std=c++23 -stdlib=libc++ -pthread"
-export CFLAGS="-O1 -g -pthread"
+INCLUDES="-Isrc -Ilib -Ilib/lz4 $(pkg-config --cflags libusb-1.0)"
 
-apt-get update || true
-apt-get install -y --no-install-recommends \
-    cmake \
-    ninja-build \
-    clang \
-    libc++-dev \
-    libc++abi-dev \
-    pkg-config \
-    libusb-1.0-0-dev \
-    libcrypto++-dev \
-    libarchive-dev \
-    zlib1g-dev || true
+# Vendored LZ4, the same sources the library builds, compiled as C.
+LZ4_OBJECTS=""
+for source in lib/lz4/lz4.c lib/lz4/lz4hc.c lib/lz4/lz4frame.c lib/lz4/xxhash.c; do
+    object="$WORK/$(basename "$source" .c).o"
+    # shellcheck disable=SC2086
+    $CC $CFLAGS -Ilib/lz4 -c "$source" -o "$object"
+    LZ4_OBJECTS="$LZ4_OBJECTS $object"
+done
 
-mkdir -p build
-cd build
+# Real parsers shared with production, plus the logger pit_parse reports through.
+PARSER_SOURCES="src/protocol/pit_parse.cpp src/firmware/tar_parse.cpp src/core/logger.cpp"
 
-cmake .. -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DODIN4_BUILD_GUI=OFF \
-    -DODIN4_BUILD_TESTS=OFF \
-    -DCMAKE_C_FLAGS="-O1 -g" \
-    -DCMAKE_CXX_FLAGS="-O1 -g -std=c++23 -stdlib=libc++" \
-    -DCMAKE_EXE_LINKER_FLAGS="-pthread"
+for target in fuzz_pit fuzz_thor fuzz_lz4 fuzz_tar; do
+    # shellcheck disable=SC2086
+    $CXX $CXXFLAGS -std=c++23 $INCLUDES \
+        "tests/$target.cpp" $PARSER_SOURCES $LZ4_OBJECTS \
+        $LIB_FUZZING_ENGINE -lusb-1.0 -o "$OUT/$target"
+done
 
-cmake --build . --parallel
-
-mkdir -p "$OUT"
-
-# libusb.h lives in a versioned directory, and the vendored LZ4 headers sit in lib/lz4, so
-# the include paths come from pkg-config plus the vendored tree instead of the defaults.
-INCLUDES="-I../include -I../src -I../lib -I../lib/lz4 $(pkg-config --cflags libusb-1.0)"
-
-# The vendored LZ4, the same sources the library builds, so the fuzz target links
-# LZ4F_decompress and LZ4_decompress_safe without a system liblz4.
-LZ4_SOURCES="../lib/lz4/lz4.c ../lib/lz4/lz4hc.c ../lib/lz4/lz4frame.c ../lib/lz4/xxhash.c"
-
-FUZZ_UTILS="../src/fuzz_utils.cpp"
-
-# ASan only: ClusterFuzzLite's bad_build_check rejects a target that mixes ASan with UBSan
-# ("seems to be compiled with UBSan"), and the fuzzers are run under ASan here.
-
-$CXX $CXXFLAGS -fsanitize=fuzzer,address \
-    $INCLUDES ../tests/fuzz_pit.cpp $FUZZ_UTILS $LZ4_SOURCES \
-    -o $OUT/fuzz_pit
-
-$CXX $CXXFLAGS -fsanitize=fuzzer,address \
-    $INCLUDES ../tests/fuzz_thor.cpp $FUZZ_UTILS $LZ4_SOURCES \
-    -o $OUT/fuzz_thor
-
-$CXX $CXXFLAGS -fsanitize=fuzzer,address \
-    $INCLUDES ../tests/fuzz_lz4.cpp $FUZZ_UTILS $LZ4_SOURCES \
-    -o $OUT/fuzz_lz4
-
-$CXX $CXXFLAGS -fsanitize=fuzzer,address \
-    $INCLUDES ../tests/fuzz_tar.cpp $FUZZ_UTILS $LZ4_SOURCES \
-    -o $OUT/fuzz_tar
+# Seed corpora are generated from a reviewable script instead of committed as
+# binaries; dictionaries and options sit next to the binaries, where
+# ClusterFuzzLite picks them up by name.
+python3 tests/fuzz_corpus/make_seeds.py "$WORK/seeds"
+for target in fuzz_pit fuzz_thor fuzz_lz4 fuzz_tar; do
+    (cd "$WORK/seeds/$target" && zip -q "$OUT/${target}_seed_corpus.zip" *)
+    cp "tests/fuzz_corpus/$target.options" "$OUT/$target.options"
+    if [ -f "tests/fuzz_corpus/$target.dict" ]; then
+        cp "tests/fuzz_corpus/$target.dict" "$OUT/$target.dict"
+    fi
+done
