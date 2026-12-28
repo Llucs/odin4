@@ -2,8 +2,6 @@
   <img src="docs/assets/banner.png" width="800" alt="odin4 — Samsung firmware flashing tool for Linux">
 </p>
 
-# odin4
-
 [![Latest release](https://img.shields.io/github/v/release/Llucs/odin4?display_name=tag&sort=semver)](https://github.com/Llucs/odin4/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CodeQL](https://github.com/Llucs/odin4/actions/workflows/sast.yml/badge.svg)](https://github.com/Llucs/odin4/actions/workflows/sast.yml)
@@ -87,6 +85,8 @@ sudo apt-get install -y cmake ninja-build pkg-config g++ git \
 sudo dnf install -y cmake ninja-build pkg-config gcc-c++ git libstdc++-static \
   libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
 ```
+
+Ubuntu 22.04 and Debian 12 ship GCC 11 and 12, which are too old. Use a release that ships GCC 13 or newer (Ubuntu 24.04, Debian 13), or install one: on Ubuntu `sudo add-apt-repository ppa:ubuntu-toolchain-r/test` and `sudo apt install gcc-13 g++-13`, then pass `-DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13` to the configure step.
 
 On RHEL 9 the system compiler is GCC 11, which is too old: install
 `gcc-toolset-13` (or newer) and point the build at it with
