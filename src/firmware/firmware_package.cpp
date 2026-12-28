@@ -474,7 +474,8 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
 }
 
 auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const PitTable& pit_table, bool do_flash,
-                      bool allow_unknown, bool efs_clear, bool boot_update) -> ExitCode {
+                      bool allow_unknown, bool efs_clear, bool boot_update,
+                      std::unordered_set<uint32_t>* shared_partition_ids) -> ExitCode {
     // End-to-end TAR processing entry point:
     //  1) validate archive integrity (TAR/MD5),
     //  2) enumerate and validate package entries against PIT/partition policy,
@@ -517,7 +518,10 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         return ExitCode::Firmware;
     }
 
-    std::unordered_set<uint32_t> used_partition_ids;
+    std::unordered_set<uint32_t> local_partition_ids;
+    std::unordered_set<uint32_t>& used_partition_ids =
+        shared_partition_ids != nullptr ? *shared_partition_ids : local_partition_ids;
+    size_t flashable_entries = 0;
 
     std::string pending_gnu_long_name;
     PaxPending pax_pending;
@@ -530,7 +534,23 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             return ExitCode::Firmware;
         }
         const auto pos = static_cast<uint64_t>(hpos);
+        if (pos >= content_end) {
+            break;
+        }
         if (pos + 512 > content_end) {
+            // A partial trailing block is only acceptable as zero padding.
+            // Anything else means the archive was cut short, and flashing
+            // the entries seen so far would silently produce a partial
+            // firmware while reporting success.
+            std::vector<char> rest(static_cast<size_t>(content_end - pos));
+            if (!read_exact(file, rest.data(), rest.size())) {
+                log_error(std::format("Failed to read TAR tail (truncated archive): {}", tar_path));
+                return ExitCode::Firmware;
+            }
+            if (!std::all_of(rest.begin(), rest.end(), [](char c) { return c == 0; })) {
+                log_error(std::format("Truncated TAR archive (partial block at end): {}", tar_path));
+                return ExitCode::Firmware;
+            }
             break;
         }
 
@@ -540,6 +560,24 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         }
 
         if (is_all_zeros_block(header)) {
+            // End-of-archive marker: the rest of the content must be zero
+            // padding. Non-zero data after it means the structure cannot
+            // be trusted (truncation, concatenation, corruption).
+            uint64_t remaining = content_end - (pos + 512);
+            std::vector<char> chunk(64 * 1024);
+            while (remaining > 0) {
+                const size_t want = static_cast<size_t>(std::min<uint64_t>(remaining, chunk.size()));
+                if (!read_exact(file, chunk.data(), want)) {
+                    log_error(std::format("Failed to read TAR tail (truncated archive): {}", tar_path));
+                    return ExitCode::Firmware;
+                }
+                if (!std::all_of(chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(want),
+                                 [](char c) { return c == 0; })) {
+                    log_error(std::format("Non-zero data after TAR end-of-archive marker: {}", tar_path));
+                    return ExitCode::Firmware;
+                }
+                remaining -= want;
+            }
             break;
         }
 
@@ -696,10 +734,11 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         }
 
         if (!used_partition_ids.insert(pit_entry->identifier).second) {
-            log_error("Archive contains multiple entries for the same PIT partition identifier: " +
+            log_error("Multiple entries for the same PIT partition identifier: " +
                       std::to_string(pit_entry->identifier));
             return ExitCode::Pit;
         }
+        ++flashable_entries;
 
         std::string part_upper = partition_name;
         std::transform(part_upper.begin(), part_upper.end(), part_upper.begin(),
@@ -726,6 +765,15 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 }
             }
             if (!compressed_ok) {
+                if (!do_flash) {
+                    // Validation pass: actually decompress (to /dev/null) so a
+                    // corrupt LZ4 frame is caught before anything is flashed,
+                    // not halfway through writing the partition.
+                    if (!decompress_lz4_to_file(file, data_size, "/dev/null")) {
+                        log_error("LZ4 integrity check failed: " + filename);
+                        return ExitCode::Firmware;
+                    }
+                }
                 if (do_flash) {
                     file.clear();
                     file.seekg(static_cast<std::streamoff>(data_start));
@@ -786,6 +834,11 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             log_error("Failed to skip archive padding for: " + filename);
             return ExitCode::Firmware;
         }
+    }
+
+    if (flashable_entries == 0) {
+        log_error(std::format("Archive contains no flashable partition entries: {}", tar_path));
+        return ExitCode::Firmware;
     }
 
     return ExitCode::Success;

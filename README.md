@@ -43,7 +43,9 @@ PIT (Partition Information Table) and checks every archive entry against it.
 - Handles raw and LZ4-compressed partition images, including entries of
   8 GiB and larger
 - Uses compressed transfer when the bootloader announces support for it
-- Validates without flashing with `--check-only`
+- Validates every archive end to end (MD5, TAR structure, PIT match, LZ4
+  integrity) before the first byte is written; `--check-only` runs that
+  same validation and writes nothing
 - Logs to the console and appends to `odin4.log` in the working directory
 
 ## Limitations
@@ -58,9 +60,7 @@ PIT (Partition Information Table) and checks every archive entry against it.
   `685d`, `68c3`, `68ef`, `4eee` and `4eef`. Whether a given bootloader
   behaves is something only that device can prove.
 - `--check-only` still needs the device connected: it performs the handshake
-  and reads the real PIT. It does not decompress LZ4 entries, so a
-  compressed image is only checked as far as its archive entry and PIT
-  match, not its contents.
+  and reads the real PIT.
 - `--efs-clear` clears the EFS partition (IMEI/calibration data). It is off
   by default; do not enable it unless you know exactly why.
 

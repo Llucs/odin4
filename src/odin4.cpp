@@ -27,6 +27,7 @@
 #include <ranges>
 #include <format>
 #include <filesystem>
+#include <unordered_set>
 
 // Version number only. The short git SHA of the commit being built is supplied by CMake as the
 // ODIN4_GIT_SHA compile definition, so a git checkout reports "<version>-<sha>" and a source
@@ -247,11 +248,36 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
         }
         log_info(std::format("PIT received with {} entries.", pit.entries.size()));
 
+        // Preflight: validate every archive end to end (MD5, TAR structure
+        // and end-of-archive, PIT match, LZ4 integrity, duplicates across
+        // archives) before the first byte is written. Without this, a bad
+        // AP/CP/CSC was only discovered after earlier archives had already
+        // been flashed, leaving a half-written firmware.
+        if (!cfg.dry_run) {
+            log_info("Validating all archives before flashing...");
+            std::unordered_set<uint32_t> preflight_partition_ids;
+            for (const auto& item : archives) {
+                if (item.second.empty()) {
+                    continue;
+                }
+                ExitCode rc = process_tar_file(item.second, usb, pit, false, cfg.allow_unknown, cfg.efs_clear,
+                                               cfg.boot_update, &preflight_partition_ids);
+                if (rc != ExitCode::Success) {
+                    log_error("Validation failed; nothing was flashed.");
+                    usb.end_session();
+                    return to_public_exit_code(rc);
+                }
+            }
+            log_info("All archives validated. Starting flash.");
+        }
+
+        std::unordered_set<uint32_t> flashed_partition_ids;
         for (const auto& item : archives) {
             if (item.second.empty()) {
                 continue;
             }
-            ExitCode rc = process_tar_file(item.second, usb, pit, !cfg.dry_run, cfg.allow_unknown, cfg.efs_clear, cfg.boot_update);
+            ExitCode rc = process_tar_file(item.second, usb, pit, !cfg.dry_run, cfg.allow_unknown, cfg.efs_clear,
+                                           cfg.boot_update, &flashed_partition_ids);
             if (rc != ExitCode::Success) {
                 if (!cfg.dry_run && rc == ExitCode::Protocol) {
                     log_error("Flash stopped. Restart the device into Download Mode before trying again.");

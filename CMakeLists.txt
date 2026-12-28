@@ -168,6 +168,21 @@ if(ODIN4_BUILD_TESTS)
     
     add_test(NAME odin4_tests COMMAND $<TARGET_FILE:odin4_tests>)
     list(APPEND ODIN4_ALL_TARGETS odin4_tests)
+
+    # Firmware validation tests link the whole core library (process_tar_file
+    # pulls in USB and Crypto++), so they live in their own binary.
+    add_executable(odin4_firmware_tests
+        tests/main.cpp
+        tests/test_framework.h
+        tests/test_firmware_package.cpp
+    )
+    target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/lib/lz4)
+    target_link_libraries(odin4_firmware_tests PRIVATE odin4_static)
+    target_compile_options(odin4_firmware_tests PRIVATE -Wall -Wextra -Wno-cast-function-type)
+    add_test(NAME odin4_firmware_tests COMMAND $<TARGET_FILE:odin4_firmware_tests>)
+    list(APPEND ODIN4_ALL_TARGETS odin4_firmware_tests)
 endif()
 
 # Fuzz targets are built in .clusterfuzzlite/build.sh from these same sources:
