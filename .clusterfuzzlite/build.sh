@@ -45,18 +45,21 @@ LZ4_SOURCES="../lib/lz4/lz4.c ../lib/lz4/lz4hc.c ../lib/lz4/lz4frame.c ../lib/lz
 
 FUZZ_UTILS="../src/fuzz_utils.cpp"
 
-$CXX $CXXFLAGS -fsanitize=fuzzer,address,undefined \
+# ASan only: ClusterFuzzLite's bad_build_check rejects a target that mixes ASan with UBSan
+# ("seems to be compiled with UBSan"), and the fuzzers are run under ASan here.
+
+$CXX $CXXFLAGS -fsanitize=fuzzer,address \
     $INCLUDES ../tests/fuzz_pit.cpp $FUZZ_UTILS $LZ4_SOURCES \
     -o $OUT/fuzz_pit
 
-$CXX $CXXFLAGS -fsanitize=fuzzer,address,undefined \
+$CXX $CXXFLAGS -fsanitize=fuzzer,address \
     $INCLUDES ../tests/fuzz_thor.cpp $FUZZ_UTILS $LZ4_SOURCES \
     -o $OUT/fuzz_thor
 
-$CXX $CXXFLAGS -fsanitize=fuzzer,address,undefined \
+$CXX $CXXFLAGS -fsanitize=fuzzer,address \
     $INCLUDES ../tests/fuzz_lz4.cpp $FUZZ_UTILS $LZ4_SOURCES \
     -o $OUT/fuzz_lz4
 
-$CXX $CXXFLAGS -fsanitize=fuzzer,address,undefined \
+$CXX $CXXFLAGS -fsanitize=fuzzer,address \
     $INCLUDES ../tests/fuzz_tar.cpp $FUZZ_UTILS $LZ4_SOURCES \
     -o $OUT/fuzz_tar
