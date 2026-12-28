@@ -1,131 +1,80 @@
-<p align="center">  
-  <img src="docs/assets/banner.png" width="800" alt="odin4 – Modern Samsung firmware flashing tool for Linux">  
-</p>  
-  
-<p align="center">  
-  
-  <a href="https://github.com/Llucs/odin4/blob/main/LICENSE">  
-    <img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg">  
-  </a>  
-  
-  <a href="https://securityscorecards.dev/viewer/?uri=github.com/Llucs/odin4">  
-    <img src="https://api.securityscorecards.dev/projects/github.com/Llucs/odin4/badge">  
-  </a>  
-  
-  <a href="https://github.com/Llucs/odin4/actions/workflows/build.yml">  
-    <img src="https://img.shields.io/github/actions/workflow/status/Llucs/odin4/build.yml?label=build">  
-  </a>  
-  
-  <a href="https://github.com/Llucs/odin4/actions/workflows/sast.yml">  
-    <img src="https://img.shields.io/github/actions/workflow/status/Llucs/odin4/sast.yml?label=codeql">  
-  </a>  
-  
-  <img src="https://img.shields.io/badge/platform-linux-blue.svg">  
-  <img src="https://img.shields.io/badge/language-C%2FC%2B%2B-blue.svg">  
-  
-  <img src="https://img.shields.io/github/v/release/Llucs/odin4?display_name=tag&include_prereleases&sort=semver&style=flat" alt="GitHub release (tag)">  
-  <img src="https://img.shields.io/github/release-date/Llucs/odin4" alt="GitHub release date">  
-  
-  <img src="https://img.shields.io/github/stars/Llucs/odin4">  
-  <img src="https://img.shields.io/github/downloads/Llucs/odin4/total">  
-
-  <img src="https://img.shields.io/github/repo-size/Llucs/odin4">  
-  
-  <a href="https://t.me/odin4updates">  
-    <img src="https://img.shields.io/badge/telegram-updates-blue.svg">  
-  </a>  
-  
+<p align="center">
+  <img src="docs/assets/banner.png" width="800" alt="odin4 — Samsung firmware flashing tool for Linux">
 </p>
 
----
+[![Latest release](https://img.shields.io/github/v/release/Llucs/odin4?display_name=tag&sort=semver)](https://github.com/Llucs/odin4/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![CodeQL](https://github.com/Llucs/odin4/actions/workflows/sast.yml/badge.svg)](https://github.com/Llucs/odin4/actions/workflows/sast.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/Llucs/odin4/badge)](https://securityscorecards.dev/viewer/?uri=github.com/Llucs/odin4)
 
-## Table of Contents
+**odin4 flashes Samsung firmware from Linux** — a native implementation of the
+Thor (Odin) USB protocol for devices in Download Mode, with a command-line
+tool, an optional Qt6 GUI, and a C++ library. No Wine, no Windows.
 
-*   [Overview](#overview)
-*   [Core Features](#core-features)
-*   [Safety and Validation](#safety-and-validation)
-*   [Getting Started](#getting-started)
-    *   [Dependencies](#dependencies)
-    *   [Building from Source](#building-from-source)
-*   [Usage](#usage)
-    *   [Command-Line Options](#command-line-options)
-    *   [Examples](#examples)
-*   [Linux USB Permissions](#linux-usb-permissions)
-*   [Project Status](#project-status)
-*   [Contributing](#contributing)
-*   [License](#license)
-*   [Disclaimer](#disclaimer)
+> [!WARNING]
+> Flashing firmware can brick a device. Use firmware built for your exact
+> model, keep the device charged and connected, and run `--check-only` first
+> to validate the archives against the device before writing anything.
 
----
+## Contents
 
-## Overview
+- [What it does](#what-it-does)
+- [Limitations](#limitations)
+- [Install](#install)
+- [Usage](#usage)
+- [Graphical interface](#graphical-interface)
+- [Library](#library)
+- [USB permissions](#usb-permissions)
+- [Development](#development)
+- [Contributing](#contributing)
+- [License](#license)
 
-**odin4** is a modern, open-source Samsung firmware flashing tool specifically designed for Linux environments. It provides a clean, correct, and robust implementation of the Thor USB protocol, offering a reliable alternative for Samsung device maintenance and development workflows on Linux.
+## What it does
 
-The project emphasizes:
+odin4 talks to a Samsung device in Download Mode over USB (libusb) and writes
+the standard firmware packages — **BL**, **AP**, **CP**, **CSC** and **UMS** —
+from `.tar` or `.tar.md5` archives. Before writing, it downloads the device's
+PIT (Partition Information Table) and checks every archive entry against it.
 
-*   **Correct Protocol Behavior**: Adherence to the Thor USB protocol specifications for reliable communication.
-*   **Strong Validation**: Comprehensive checks before flashing to prevent device bricking or data corruption.
-*   **Structured Logging**: Detailed and organized logging for easier debugging and operational oversight.
-*   **Deterministic and Safe Flashing Logic**: Ensuring predictable and secure flashing operations.
-*   **Clean and Maintainable C++ Code**: A well-structured codebase that is easy to understand, extend, and maintain.
+- Detects Download Mode devices and lists them with `-l`
+- Verifies the MD5 trailer of `.tar.md5` archives before parsing them
+- Matches each archive entry to a named PIT partition; unknown entries abort
+  the run unless `--allow-unknown` skips them with a warning
+- Handles raw and LZ4-compressed partition images, including entries of
+  8 GiB and larger
+- Uses compressed transfer when the bootloader announces support for it
+- Validates without flashing with `--check-only`
+- Logs to the console and appends to `odin4.log` in the working directory
 
-## Why odin4?
+## Limitations
 
-- Works natively on Linux (no Wine needed)
-- Open-source and auditable
-- Safer validation system
-- Better logging and debugging tools
+- **Linux only.** There is no Windows or macOS build.
+- **One device at a time.** If several Download Mode devices are connected,
+  odin4 refuses to guess: select one with `-d`.
+- **No repartitioning.** odin4 never sends a PIT or erases NAND; it writes
+  only the partitions already described by the device's own PIT.
+- **Compatibility is by USB ID and protocol, not by model list.** The udev
+  rule covers Samsung vendor `04e8` with Download Mode product IDs `6601`,
+  `685d`, `68c3`, `68ef`, `4eee` and `4eef`. Whether a given bootloader
+  behaves is something only that device can prove.
+- `--check-only` still needs the device connected: it performs the handshake
+  and reads the real PIT. It does not decompress LZ4 entries, so a
+  compressed image is only checked as far as its archive entry and PIT
+  match, not its contents.
+- `--efs-clear` clears the EFS partition (IMEI/calibration data). It is off
+  by default; do not enable it unless you know exactly why.
 
-## Core Features
+## Install
 
-odin4 offers a comprehensive set of features for flashing Samsung devices:
-
-*   **Samsung Download Mode Detection**: Automatic detection of devices in Download Mode via `libusb`.
-*   **Native Thor Protocol Implementation**: A custom, native implementation of the Thor protocol for efficient and accurate flashing.
-*   **Automatic PIT Retrieval and Parsing**: Automatically retrieves and parses Partition Information Table (PIT) data from devices.
-*   **Strict Partition Validation**: Ensures that firmware partitions match the device's PIT, preventing mismatches.
-*   **Support for Standard Samsung Firmware Packages**: Compatible with common firmware components:
-    *   **BL** (Bootloader)
-    *   **AP** (Application Processor)
-    *   **CP** (Modem/Phone)
-    *   **CSC** (Consumer Software Customization)
-    *   **UMS** (USB Mass Storage - less common in modern devices)
-*   **`.tar.md5` Integrity Verification**: Verifies the integrity of `.tar.md5` firmware archives using **Crypto++**.
-*   **Streaming Flash Support**: Efficient flashing for various image types:
-    *   Raw images
-    *   **LZ4-compressed images** (for faster transfers)
-*   **Per-file Flashing Progress Reporting**: Provides detailed progress for each file being flashed.
-*   **Transfer Statistics**: Displays real-time statistics including size, elapsed time, and average speed.
-*   **Persistent Log File**: Generates a `odin4.log` file for post-operation analysis and debugging.
-*   **Sequential Multi-device Flashing**: Supports flashing multiple devices sequentially when no specific device is targeted with `-d`.
-*   **Safe Dry-run Mode**: The `--check-only` option allows validation of PIT and archives without performing any actual flashing, ensuring safety.
-
-## Safety and Validation
-
-odin4 prioritizes device safety by enforcing strict checks before any write operations:
-
-*   **Firmware Integrity Verification**: Ensures the firmware is not corrupted or tampered with.
-*   **Partition Name Validation against PIT**: Prevents flashing incorrect partitions to the wrong locations.
-*   **Device Model Compatibility Check**: Verifies that the firmware is compatible with the connected device model.
-*   **Explicit Flashing Control Flow**: Requires clear commands for flashing, reducing accidental operations.
-*   **Optional Dry-run Execution**: Allows users to simulate the flashing process for validation without risk.
-
-The tool is designed to be non-destructive and explicitly avoids high-risk operations such as NAND erase or forced repartitioning, which could lead to irreversible device damage.
-
-## Getting Started
-
-To use odin4, you will need to build it from source on your Linux system.
-
-### Dependencies
-
-Ensure you have the following packages installed on your system.
+odin4 is built from source. You need CMake 3.22 or newer, a C++23 compiler
+(GCC 13 or newer for `std::format`), libusb and Crypto++. Qt6 is only needed
+for the GUI, which is built by default.
 
 **Ubuntu/Debian**
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y cmake ninja-build zip make pkg-config g++ git \
+sudo apt-get install -y cmake ninja-build pkg-config g++ git \
   libusb-1.0-0-dev libcrypto++-dev \
   qt6-base-dev libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libvulkan-dev
 ```
@@ -133,179 +82,171 @@ sudo apt-get install -y cmake ninja-build zip make pkg-config g++ git \
 **Fedora/RHEL**
 
 ```bash
-sudo dnf install -y cmake ninja-build zip make pkg-config gcc-c++ git libstdc++-static libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
+sudo dnf install -y cmake ninja-build pkg-config gcc-c++ git libstdc++-static \
+  libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
 ```
 
-The build needs C++23 `std::format`, which means GCC 13 or newer. Fedora 39 and later ship it as `gcc-c++`; on RHEL 9 the system compiler is GCC 11, so install `gcc-toolset-13` (or newer) and point the build at it with `-DCMAKE_C_COMPILER` and `-DCMAKE_CXX_COMPILER`.
+Ubuntu 22.04 and Debian 12 ship GCC 11 and 12, which are too old. Use a release that ships GCC 13 or newer (Ubuntu 24.04, Debian 13), or install one: on Ubuntu `sudo apt install software-properties-common`, `sudo add-apt-repository ppa:ubuntu-toolchain-r/test` and `sudo apt install gcc-13 g++-13`, then pass `-DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13` to the configure step.
 
-The `odin4` CLI and the library need only libusb and Crypto++. Qt6 is needed by the GUI, which is built by default: pass `-DODIN4_BUILD_GUI=OFF` to the configure step to build without it. `git` is optional, without it the version string is the bare number instead of `<version>-<short sha>`.
+On RHEL 9 the system compiler is GCC 11, which is too old: install
+`gcc-toolset-13` (or newer) and point the build at it with
+`-DCMAKE_C_COMPILER` and `-DCMAKE_CXX_COMPILER`.
 
-### Building from Source
-
-1.  **Clone the repository**:
-    ```bash
-    git clone https://github.com/Llucs/odin4.git
-    cd odin4
-    ```
-2.  **Compile the project**:
-    ```bash
-    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-    cmake --build build --parallel $(nproc)
-    ```
-
-Upon successful compilation, the `odin4` executable will be located in the `build/` directory.
-
-### Installing
+Then build and install:
 
 ```bash
+git clone https://github.com/Llucs/odin4.git
+cd odin4
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 sudo cmake --install build --prefix /usr/local
 ```
 
-`cmake --install` writes everything the project ships, under the prefix you give it:
+To build only the CLI and the library, without Qt6, add
+`-DODIN4_BUILD_GUI=OFF` to the configure step.
 
-- `bin/odin4`, and `bin/odin4-gui` when the GUI is built
-- `lib/libodin4.so.7.8.0` with the `libodin4.so.7` and `libodin4.so` symlinks
-- `lib/libodin4.a`
-- `include/odin4/odin4.h`
-- `lib/udev/rules.d/60-odin4.rules`, the USB permission rule
-- `lib/pkgconfig/odin4.pc`, so `pkg-config` can find the library
-- `share/doc/odin4/` with this README, LICENSE and NOTICE
+`cmake --install` writes, under the chosen prefix: `bin/odin4` (and
+`bin/odin4-gui` when the GUI is built), the shared and static libraries
+(`libodin4.so`, `libodin4.a`), the public header `include/odin4/odin4.h`, a
+pkg-config file at `lib/pkgconfig/odin4.pc`, the USB permission rule in
+`lib/udev/rules.d/`, and the README, LICENSE and NOTICE under
+`share/doc/odin4/`. Packagers can move the
+library directory with `-DCMAKE_INSTALL_LIBDIR` and the udev directory with
+`-DODIN4_UDEV_RULES_DIR`.
 
-`-DCMAKE_INSTALL_LIBDIR` changes the library directory (packagers use `lib64` or `lib/x86_64-linux-gnu`) and `-DODIN4_UDEV_RULES_DIR` the udev directory; both are relative to the prefix by default.
+Verify the install:
 
-### Using the library
+```bash
+odin4 -v
+odin4 -l
+```
+
+## Usage
+
+Put the device in Download Mode, connect it, and list what odin4 sees:
+
+```bash
+odin4 -l
+```
+
+Validate firmware against the connected device without writing anything:
+
+```bash
+odin4 --check-only -b BL_FILE.tar.md5 -a AP_FILE.tar.md5 -c CP_FILE.tar.md5 -s CSC_FILE.tar.md5
+```
+
+Flash it, rebooting when done:
+
+```bash
+odin4 --reboot -b BL_FILE.tar.md5 -a AP_FILE.tar.md5 -c CP_FILE.tar.md5 -s CSC_FILE.tar.md5
+```
+
+Any subset of `-b/-a/-c/-s/-u` can be given. With more than one device
+connected, select the target by its USB path:
+
+```bash
+odin4 -d /dev/bus/usb/001/002 -a AP_FILE.tar.md5
+```
+
+`--reboot` and `--redownload` also work on their own, without firmware.
+
+### Options
+
+Run `odin4 -h` for the canonical list. In short:
+
+| Option | Meaning |
+| --- | --- |
+| `-h`, `-v`, `-w` | Help, version, license |
+| `-l` | List Download Mode devices |
+| `-d <path>` | Select a device, e.g. `/dev/bus/usb/001/002` |
+| `-b`, `-a`, `-c`, `-s`, `-u <file>` | BL, AP, CP, CSC, UMS archive (`.tar` or `.tar.md5`) |
+| `--check-only` | Validate PIT and archives, write nothing |
+| `--allow-unknown` | Skip archive entries with no PIT match instead of aborting |
+| `--reboot` | Reboot the device after flashing |
+| `--redownload` | Reboot back into Download Mode, if supported |
+| `--bl-update` | Signal a bootloader update to the device |
+| `--efs-clear` | Clear the EFS partition during flashing (see [Limitations](#limitations)) |
+| `--quiet`, `--verbose`, `--debug` | Log level; `--debug` includes USB packet hexdumps |
+| `--vid <hex>`, `--pid <hex>`, `--usb-interface <n>` | Override USB device selection |
+
+Exit codes: `0` success, `1` usage error, `2` USB, `3` protocol, `4` PIT,
+`5` firmware, `99` unknown.
+
+## Graphical interface
+
+`odin4-gui` is a small Qt6 front end over the same library: pick the BL, AP,
+CP, CSC and UMS archives, choose the device, and start the flash while
+watching the log. It exposes no extra options — for `--check-only`, reboot
+control or verbose logging, use the CLI.
+
+## Library
+
+The same engine is available as a C++ library (`libodin4`), with the public
+API in [`include/odin4/odin4.h`](include/odin4/odin4.h). After installing,
+`pkg-config` finds it:
 
 ```bash
 pkg-config --cflags --libs odin4
 ```
 
-or from CMake with `pkg_check_modules(ODIN4 REQUIRED odin4)`.
+```cpp
+#include <odin4/odin4.h>
+#include <cstdio>
 
-`-lodin4` picks the shared library. To link the static archive instead, name it explicitly with `-l:libodin4.a` (or wrap it in `-Wl,-Bstatic -lodin4 -Wl,-Bdynamic`) and add `-lusb-1.0 -lcrypto++`, which the archive does not carry. If the archive ends up inside another shared library, build it with `-DODIN4_STATIC_PIC=ON`.
-
-## Usage
-
-The `odin4` tool is operated via the command line. Here are the available options and common usage examples.
-
-### Command-Line Options
-
-```
-Usage: odin4 [options]
-Samsung firmware flashing tool for Linux. Version: x.x.x-xxxxxx
-
-Options:
-  -h                  Show this help message
-  -v                  Show version
-  -w                  Show license
-  -l                  List detected Download Mode devices
-  -d <path>            Select a specific USB device path (e.g. /dev/bus/usb/001/002)
-  -b <file>            Bootloader archive (.tar or .tar.md5)
-  -a <file>            AP archive (.tar or .tar.md5)
-  -c <file>            CP archive (.tar or .tar.md5)
-  -s <file>            CSC archive (.tar or .tar.md5)
-  -u <file>            UMS archive (.tar or .tar.md5)
-  --check-only         Validate PIT + archives and exit without flashing
-  --allow-unknown      Allow archive entries without a PIT match (disabled by default)
-  --reboot             Reboot device after flashing
-  --redownload         Reboot into download mode if supported
-  --efs-clear          Clear EFS partition during flash (repair IMEI/calibration)
-  --bl-update          Signal bootloader update to device
-
-Logging:
-  --quiet              Only print errors
-  --verbose            More detailed logs
-  --debug              Debug logs (includes USB packet hexdumps)
-
-USB selection overrides (optional):
-  --vid <hex>          Override USB vendor ID (hex, e.g. 04e8)
-  --pid <hex>          Override USB product ID (hex)
-  --usb-interface <n>  Force a specific USB interface number
+int main() {
+    OdinConfig cfg;
+    cfg.ap = "AP_FILE.tar.md5";
+    cfg.dry_run = true;  // validate only; set false to flash
+    odin4_init(cfg);
+    std::printf("odin4 %s\n", odin4_get_version());
+    return static_cast<int>(odin4_run(cfg));
+}
 ```
 
-### Examples
+`-lodin4` picks the shared library. To link the static archive instead, name
+it explicitly (`-l:libodin4.a`, or wrap it in
+`-Wl,-Bstatic -lodin4 -Wl,-Bdynamic`) and add `-lusb-1.0 -lcrypto++`, which
+the archive does not carry. If the archive ends up inside another shared
+library, build odin4 with `-DODIN4_STATIC_PIC=ON`.
 
-*   **List devices in Download Mode**:
-    ```bash
-    ./build/odin4 -l
-    ```
+## USB permissions
 
-*   **Flash firmware (all components)**:
-    ```bash
-    ./build/odin4 \
-      -b BL_XXXX.tar.md5 \
-      -a AP_XXXX.tar.md5 \
-      -c CP_XXXX.tar.md5 \
-      -s CSC_XXXX.tar.md5
-    ```
+If odin4 reports `LIBUSB_ERROR_ACCESS`, the udev rule is missing. Installing
+as above already places it where udev reads it for a `/usr` or `/usr/local`
+prefix. If you only built without installing, copy it by hand and reconnect
+the device:
 
-*   **Flash a specific device with selected components**:
-    ```bash
-    ./build/odin4 -d /dev/bus/usb/001/002 \
-      -b BL_XXXX.tar.md5 \
-      -a AP_XXXX.tar.md5
-    ```
+```bash
+sudo cp udev/60-odin4.rules /etc/udev/rules.d/60-odin4.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
 
-*   **Perform a dry-run (validation only)**:
-    ```bash
-    ./build/odin4 --check-only \
-      -b BL_XXXX.tar.md5 \
-      -a AP_XXXX.tar.md5
-    ```
+## Development
 
-*   **Reboot device after flashing**:
-    ```bash
-    ./build/odin4 --reboot \
-      -b BL_XXXX.tar.md5 \
-      -a AP_XXXX.tar.md5
-    ```
+Build with tests (the default) and run the suite:
 
-## Linux USB Permissions
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
 
-If odin4 reports `LIBUSB_ERROR_ACCESS` during operation, it indicates a permission issue with accessing USB devices. The rule ships with the project and `cmake --install` puts it in `lib/udev/rules.d` under the install prefix, which udev reads for a `/usr` or `/usr/local` prefix, so installing is the normal fix.
-
-If you only built the project without installing, copy the rule by hand:
-
-1.  **Copy the udev rule**: Copy `udev/60-odin4.rules` to `/etc/udev/rules.d/60-odin4.rules`.
-    ```bash
-    sudo cp udev/60-odin4.rules /etc/udev/rules.d/60-odin4.rules
-    ```
-2.  **Reload udev rules**: Inform the system about the new rule.
-    ```bash
-    sudo udevadm control --reload-rules
-    sudo udevadm trigger
-    ```
-3.  **Reconnect your device**: Unplug and then re-plug your Samsung device (in Download Mode) to apply the new permissions.
-
-This rule specifically targets known Samsung Download Mode USB Vendor IDs (`04e8`) and Product IDs (`6601`, `685d`, `68c3`, `68ef`, `4eee`, `4eef`) to grant appropriate access.
-
-## Project Status
-
-The odin4 project is actively maintained and developed with a production-oriented mindset. Its core components, including protocol behavior, validation logic, and firmware handling, are implemented with a strong focus on correctness and reliability. Future improvements will continue to concentrate on refinement, handling of edge cases, and ensuring long-term stability.
+The suite covers the Thor protocol helpers, PIT matching, the `.tar.md5`
+trailer parser, types and logging. Four ClusterFuzzLite targets
+(`tests/fuzz_*.cpp`) fuzz the PIT, Thor, LZ4 and TAR parsers in CI. There is
+no automated test for real USB hardware — protocol changes need a device.
 
 ## Contributing
 
-We welcome and encourage contributions from the community. Please refer to our [CONTRIBUTING.md](CONTRIBUTING.md) guide for detailed information on how to get involved, report bugs, suggest features, and submit pull requests.
-
-## Contributors
-
-<a href="https://github.com/Llucs/odin4/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Llucs/odin4" />
-</a>
+Bug reports, feature ideas and pull requests are welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md); when reporting a flashing problem, include
+your odin4 version (`odin4 -v`), your distribution, the device model, and the
+relevant part of `odin4.log`. Security issues go through
+[SECURITY.md](SECURITY.md), not public issues. Updates are posted on
+[Telegram](https://t.me/odin4updates).
 
 ## License
 
-odin4 is licensed under the **Apache License 2.0**.
-
-See the [LICENSE](./LICENSE) file for full details.
-
-## Show Your Support
-
-If you find odin4 useful, please consider giving us a star ⭐ on GitHub! It helps increase visibility and motivates us to continue improving the module.
-
-[![Star History Chart](https://api.star-history.com/svg?repos=Llucs/odin4&type=Date)](https://www.star-history.com/#Llucs/odin4&Date)
-
-## Disclaimer
-
-Flashing firmware always carries inherent risks. This tool is provided **as-is**, without any warranties of any kind, express or implied. The developers are not responsible for any damage or loss of data that may occur from its use. Use at your own risk.
-
-© 2026 Llucs
+odin4 is licensed under the [Apache License 2.0](LICENSE) and provided as-is,
+without warranty. Third-party components are credited in [NOTICE](NOTICE).
