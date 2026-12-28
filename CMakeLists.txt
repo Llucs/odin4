@@ -50,6 +50,11 @@ add_library(lz4_lib OBJECT
 )
 target_include_directories(lz4_lib PUBLIC lib/lz4)
 
+# The lz4 objects end up inside libodin4.so, and CMake does not make an object library
+# position independent just because a shared library links it. Without this the build only
+# works on toolchains that compile position independent by default (Ubuntu's gcc does).
+set_target_properties(lz4_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_subdirectory(src)
 
 add_library(odin4_static STATIC ${ODIN4_CORE_SOURCES})
