@@ -40,7 +40,9 @@ endif()
 # The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
 include(cmake/odin4_version.cmake)
 
-add_library(lz4_lib STATIC
+# LZ4 is vendored and built as an object library, so its objects end up inside both the shared
+# library and libodin4.a: a program linking the static library needs no separate LZ4 dependency.
+add_library(lz4_lib OBJECT
     lib/lz4/lz4.c
     lib/lz4/lz4hc.c
     lib/lz4/lz4frame.c
