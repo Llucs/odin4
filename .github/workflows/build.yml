@@ -138,7 +138,7 @@ jobs:
           cp build/odin4 "dist/${OUT_BIN}"
           cp build/odin4-gui "dist/${OUT_GUI}"
           cp build/libodin4.so "dist/${OUT_SO}"
-          cp build/libodin4_static.a "dist/${OUT_A}"
+          cp build/libodin4.a "dist/${OUT_A}"
 
           strip "dist/${OUT_BIN}" || true
           strip "dist/${OUT_GUI}" || true

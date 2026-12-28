@@ -40,7 +40,9 @@ endif()
 # The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
 include(cmake/odin4_version.cmake)
 
-add_library(lz4_lib STATIC
+# LZ4 is vendored and built as an object library, so its objects end up inside both the shared
+# library and libodin4.a: a program linking the static library needs no separate LZ4 dependency.
+add_library(lz4_lib OBJECT
     lib/lz4/lz4.c
     lib/lz4/lz4hc.c
     lib/lz4/lz4frame.c
@@ -51,6 +53,7 @@ target_include_directories(lz4_lib PUBLIC lib/lz4)
 add_subdirectory(src)
 
 add_library(odin4_static STATIC ${ODIN4_CORE_SOURCES})
+set_target_properties(odin4_static PROPERTIES OUTPUT_NAME "odin4")
 target_include_directories(odin4_static PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>)
 target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB_INCLUDE_DIRS})
 
@@ -164,16 +167,19 @@ endforeach()
 # Installation
 #
 # GNUInstallDirs provides the standard layout (bin, lib, include, share/doc) and the usual
-# CMAKE_INSTALL_* overrides for packagers. The udev rule directory is a cache variable because
-# distributions disagree on /lib/udev versus /usr/lib/udev.
+# CMAKE_INSTALL_* overrides for packagers.
 include(GNUInstallDirs)
 
-# Relative by default so the rule follows the install prefix (and DESTDIR). A STRING cache entry,
-# because a PATH entry would be made absolute against the build directory at configure time.
-set(ODIN4_UDEV_RULES_DIR "${CMAKE_INSTALL_LIBDIR}/udev/rules.d"
+# udev reads its rule directories from the prefix, never from a multiarch or lib64 directory: on
+# Debian-style systems with CMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu, a rule installed under
+# <libdir>/udev/rules.d is silently ignored. "lib/udev/rules.d" resolves to /usr/lib/udev/rules.d for
+# prefix /usr and to /usr/local/lib/udev/rules.d for prefix /usr/local, both searched by udev. Relative
+# by default so it follows the install prefix and DESTDIR; a STRING cache entry, because a PATH entry
+# would be made absolute against the build directory at configure time.
+set(ODIN4_UDEV_RULES_DIR "lib/udev/rules.d"
     CACHE STRING "Directory for the udev rule, relative to the install prefix by default")
 
-install(TARGETS odin4 odin4_shared
+install(TARGETS odin4 odin4_shared odin4_static
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -195,9 +201,5 @@ install(FILES udev/60-odin4.rules
 )
 
 install(FILES README.md LICENSE NOTICE
-    DESTINATION "${CMAKE_INSTALL_DOCDIR}"
-)
-
-install(FILES docs/LIBRARY_DOCUMENTATION.md docs/THOR_PROTOCOL.md
     DESTINATION "${CMAKE_INSTALL_DOCDIR}"
 )
