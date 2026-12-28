@@ -1,0 +1,11 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: odin4
+Description: Samsung firmware flashing library
+Version: @ODIN4_VERSION_NUMBER@
+Libs: -L${libdir} -lodin4
+Libs.private: -lusb-1.0 -lcrypto++
+Cflags: -I${includedir}

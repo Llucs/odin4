@@ -230,3 +230,10 @@ install(FILES udev/60-odin4.rules
 install(FILES README.md LICENSE NOTICE
     DESTINATION "${CMAKE_INSTALL_DOCDIR}"
 )
+
+# pkg-config file, so a consumer can do pkg-config --cflags --libs odin4 instead of guessing
+# the header and library locations. The private dependencies are the ones libodin4 itself needs.
+configure_file(cmake/odin4.pc.in "${CMAKE_CURRENT_BINARY_DIR}/odin4.pc" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/odin4.pc"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+)
