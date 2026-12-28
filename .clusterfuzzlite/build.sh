@@ -7,7 +7,7 @@
 
 cd "$SRC/odin4"
 
-INCLUDES="-Isrc -Ilib -Ilib/lz4 $(pkg-config --cflags libusb-1.0)"
+INCLUDES="-Isrc -Ilib -Ilib/lz4 -DODIN4_LOGGER_NO_LIBUSB"
 
 # Vendored LZ4, the same sources the library builds, compiled as C.
 LZ4_OBJECTS=""
@@ -25,7 +25,7 @@ for target in fuzz_pit fuzz_thor fuzz_lz4 fuzz_tar; do
     # shellcheck disable=SC2086
     $CXX $CXXFLAGS -std=c++23 $INCLUDES \
         "tests/$target.cpp" $PARSER_SOURCES $LZ4_OBJECTS \
-        $LIB_FUZZING_ENGINE -lusb-1.0 -o "$OUT/$target"
+        $LIB_FUZZING_ENGINE -o "$OUT/$target"
 done
 
 # Seed corpora are generated from a reviewable script instead of committed as
