@@ -37,10 +37,8 @@ else()
     pkg_check_modules(CRYPTOPP REQUIRED libcrypto++)
 endif()
 
-file(STRINGS "${CMAKE_SOURCE_DIR}/src/odin4.cpp" ODIN_VERSION_LINE REGEX "#define ODIN4_VERSION")
-string(REGEX MATCH "\"[^\"]*\"" ODIN_VERSION_RAW "${ODIN_VERSION_LINE}")
-string(REPLACE "\"" "" ODIN_VERSION_CLEAN "${ODIN_VERSION_RAW}")
-string(REGEX MATCH "^[0-9]+" ODIN_SOVERSION "${ODIN_VERSION_CLEAN}")
+# The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
+include(cmake/odin4_version.cmake)
 
 add_library(lz4_lib STATIC
     lib/lz4/lz4.c
@@ -59,13 +57,21 @@ target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
 set_target_properties(odin4_shared PROPERTIES 
     OUTPUT_NAME "odin4" 
-    VERSION "${ODIN_VERSION_CLEAN}" 
-    SOVERSION "${ODIN_SOVERSION}"
+    VERSION "${ODIN4_VERSION_FULL}" 
+    SOVERSION "${ODIN4_SOVERSION}"
 )
 target_include_directories(odin4_shared PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
 target_include_directories(odin4_shared PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB_INCLUDE_DIRS})
 
+# odin4_get_version() composes the reported version from these two definitions.
+if(ODIN4_GIT_SHA)
+    set(ODIN4_VERSION_COMPILE_DEFINITIONS "ODIN4_GIT_SHA=\"${ODIN4_GIT_SHA}\"")
+endif()
+
 foreach(target odin4_static odin4_shared)
+    if(ODIN4_VERSION_COMPILE_DEFINITIONS)
+        target_compile_definitions(${target} PRIVATE ${ODIN4_VERSION_COMPILE_DEFINITIONS})
+    endif()
     if (CRYPTOPP_USE_STATIC)
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIR})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_STATIC_LIB})
@@ -153,3 +159,44 @@ foreach(target ${ODIN4_ALL_TARGETS})
         endif()
     endif()
 endforeach()
+
+# Installation
+#
+# GNUInstallDirs provides the standard layout (bin, lib, include, share/doc) and the usual
+# CMAKE_INSTALL_* overrides for packagers. The udev rule directory is a cache variable because
+# distributions disagree on /lib/udev versus /usr/lib/udev.
+include(GNUInstallDirs)
+
+# Relative by default so the rule follows the install prefix (and DESTDIR). A STRING cache entry,
+# because a PATH entry would be made absolute against the build directory at configure time.
+set(ODIN4_UDEV_RULES_DIR "${CMAKE_INSTALL_LIBDIR}/udev/rules.d"
+    CACHE STRING "Directory for the udev rule, relative to the install prefix by default")
+
+install(TARGETS odin4 odin4_shared
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+)
+
+if(ODIN4_BUILD_GUI)
+    install(TARGETS odin4-gui
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
+
+install(FILES include/odin4/odin4.h
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/odin4"
+)
+
+install(FILES udev/60-odin4.rules
+    DESTINATION "${ODIN4_UDEV_RULES_DIR}"
+)
+
+install(FILES README.md LICENSE NOTICE
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+)
+
+install(FILES docs/LIBRARY_DOCUMENTATION.md docs/THOR_PROTOCOL.md
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+)
