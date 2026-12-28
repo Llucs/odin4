@@ -34,7 +34,7 @@ if (CRYPTOPP_INCLUDE_DIR AND CRYPTOPP_STATIC_LIB AND CRYPTOPP_STATIC_LIB MATCHES
 else()
     set(CRYPTOPP_USE_STATIC OFF)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(CRYPTOPP REQUIRED libcrypto++)
+    pkg_search_module(CRYPTOPP REQUIRED libcrypto++ libcryptopp)
 endif()
 
 # The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
@@ -50,12 +50,29 @@ add_library(lz4_lib OBJECT
 )
 target_include_directories(lz4_lib PUBLIC lib/lz4)
 
+# The lz4 objects end up inside libodin4.so, and CMake does not make an object library
+# position independent just because a shared library links it. Without this the build only
+# works on toolchains that compile position independent by default (Ubuntu's gcc does).
+set_target_properties(lz4_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_subdirectory(src)
 
 add_library(odin4_static STATIC ${ODIN4_CORE_SOURCES})
 set_target_properties(odin4_static PROPERTIES OUTPUT_NAME "odin4")
 target_include_directories(odin4_static PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>)
 target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB_INCLUDE_DIRS})
+
+# Consumers may link libodin4.a into their own shared library, which needs position
+# independent objects. Off by default: Debian policy asks for a non-PIC static archive,
+# Fedora's guidance asks for PIC, so the packager chooses. A build that already set
+# CMAKE_POSITION_INDEPENDENT_CODE=ON keeps that setting unless this option overrides it.
+if(CMAKE_POSITION_INDEPENDENT_CODE)
+    set(_ODIN4_STATIC_PIC_DEFAULT ON)
+else()
+    set(_ODIN4_STATIC_PIC_DEFAULT OFF)
+endif()
+option(ODIN4_STATIC_PIC "Build libodin4.a with position-independent code" ${_ODIN4_STATIC_PIC_DEFAULT})
+set_target_properties(odin4_static PROPERTIES POSITION_INDEPENDENT_CODE ${ODIN4_STATIC_PIC})
 
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
 set_target_properties(odin4_shared PROPERTIES 
@@ -79,7 +96,15 @@ foreach(target odin4_static odin4_shared)
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIR})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_STATIC_LIB})
     else()
+        # The library directories have to be passed explicitly: the CRYPTOPP_LIBRARIES list only
+        # carries the library names, so a Crypto++ installed outside the default libdir would
+        # not link. pkg_search_module does not create an imported target on every CMake version
+        # this project supports, so the variables stay.
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIRS})
+        # PUBLIC, because a static library propagates its link libraries to whoever links
+        # it but not a PRIVATE link directory, so the CLI and the GUI would lose the -L
+        # path when Crypto++ lives outside the default linker directories.
+        target_link_directories(${target} PUBLIC ${CRYPTOPP_LIBRARY_DIRS})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_LIBRARIES})
     endif()
     target_link_libraries(${target} PRIVATE ${LIBUSB_LIBRARIES} lz4_lib)

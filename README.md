@@ -119,12 +119,26 @@ To use odin4, you will need to build it from source on your Linux system.
 
 ### Dependencies
 
-Ensure you have the following packages installed on your system:
+Ensure you have the following packages installed on your system.
+
+**Ubuntu/Debian**
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y cmake ninja-build zip make pkg-config g++ libusb-1.0-0-dev libcrypto++-dev
+sudo apt-get install -y cmake ninja-build zip make pkg-config g++ git \
+  libusb-1.0-0-dev libcrypto++-dev \
+  qt6-base-dev libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libvulkan-dev
 ```
+
+**Fedora/RHEL**
+
+```bash
+sudo dnf install -y cmake ninja-build zip make pkg-config gcc-c++ git libstdc++-static libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
+```
+
+The build needs C++23 `std::format`, which means GCC 13 or newer. Fedora 39 and later ship it as `gcc-c++`; on RHEL 9 the system compiler is GCC 11, so install `gcc-toolset-13` (or newer) and point the build at it with `-DCMAKE_C_COMPILER` and `-DCMAKE_CXX_COMPILER`.
+
+The `odin4` CLI and the library need only libusb and Crypto++. Qt6 is needed by the GUI, which is built by default: pass `-DODIN4_BUILD_GUI=OFF` to the configure step to build without it. `git` is optional, without it the version string is the bare number instead of `<version>-<short sha>`.
 
 ### Building from Source
 
