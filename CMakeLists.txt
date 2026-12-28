@@ -75,9 +75,11 @@ option(ODIN4_STATIC_PIC "Build libodin4.a with position-independent code" ${_ODI
 set_target_properties(odin4_static PROPERTIES POSITION_INDEPENDENT_CODE ${ODIN4_STATIC_PIC})
 
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
-set_target_properties(odin4_shared PROPERTIES 
-    OUTPUT_NAME "odin4" 
-    VERSION "${ODIN4_VERSION_FULL}" 
+# VERSION is the plain number so the installed file name only changes with a release, not on
+# every commit; the SHA stays in `odin4 -v` through the ODIN4_GIT_SHA compile definition.
+set_target_properties(odin4_shared PROPERTIES
+    OUTPUT_NAME "odin4"
+    VERSION "${ODIN4_VERSION_NUMBER}"
     SOVERSION "${ODIN4_SOVERSION}"
 )
 target_include_directories(odin4_shared PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
@@ -227,4 +229,11 @@ install(FILES udev/60-odin4.rules
 
 install(FILES README.md LICENSE NOTICE
     DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+)
+
+# pkg-config file, so a consumer can do pkg-config --cflags --libs odin4 instead of guessing
+# the header and library locations. The private dependencies are the ones libodin4 itself needs.
+configure_file(cmake/odin4.pc.in "${CMAKE_CURRENT_BINARY_DIR}/odin4.pc" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/odin4.pc"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
 )

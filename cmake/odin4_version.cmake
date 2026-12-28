@@ -1,8 +1,8 @@
 # Version of the tree being built.
 #
 # The single source of the version number is ODIN4_VERSION in src/odin4.cpp. The short git SHA of
-# the commit being built is appended here, so a git checkout reports "7.4.0-<sha>" and a source
-# tarball (no .git, or no git installed) reports "7.4.0".
+# the commit being built is appended here, so a git checkout reports "<version>-<sha>" and a
+# source tarball (no .git, or no git installed) reports "<version>".
 #
 # Used in two places:
 #   - included by the top-level CMakeLists.txt during a normal configure;

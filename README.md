@@ -155,6 +155,34 @@ The `odin4` CLI and the library need only libusb and Crypto++. Qt6 is needed by 
 
 Upon successful compilation, the `odin4` executable will be located in the `build/` directory.
 
+### Installing
+
+```bash
+sudo cmake --install build --prefix /usr/local
+```
+
+`cmake --install` writes everything the project ships, under the prefix you give it:
+
+- `bin/odin4`, and `bin/odin4-gui` when the GUI is built
+- `lib/libodin4.so.7.8.0` with the `libodin4.so.7` and `libodin4.so` symlinks
+- `lib/libodin4.a`
+- `include/odin4/odin4.h`
+- `lib/udev/rules.d/60-odin4.rules`, the USB permission rule
+- `lib/pkgconfig/odin4.pc`, so `pkg-config` can find the library
+- `share/doc/odin4/` with this README, LICENSE and NOTICE
+
+`-DCMAKE_INSTALL_LIBDIR` changes the library directory (packagers use `lib64` or `lib/x86_64-linux-gnu`) and `-DODIN4_UDEV_RULES_DIR` the udev directory; both are relative to the prefix by default.
+
+### Using the library
+
+```bash
+pkg-config --cflags --libs odin4
+```
+
+or from CMake with `pkg_check_modules(ODIN4 REQUIRED odin4)`.
+
+`-lodin4` picks the shared library. To link the static archive instead, name it explicitly with `-l:libodin4.a` (or wrap it in `-Wl,-Bstatic -lodin4 -Wl,-Bdynamic`) and add `-lusb-1.0 -lcrypto++`, which the archive does not carry. If the archive ends up inside another shared library, build it with `-DODIN4_STATIC_PIC=ON`.
+
 ## Usage
 
 The `odin4` tool is operated via the command line. Here are the available options and common usage examples.
@@ -233,7 +261,9 @@ USB selection overrides (optional):
 
 ## Linux USB Permissions
 
-If odin4 reports `LIBUSB_ERROR_ACCESS` during operation, it indicates a permission issue with accessing USB devices. To resolve this, you need to install the udev rule provided with this repository:
+If odin4 reports `LIBUSB_ERROR_ACCESS` during operation, it indicates a permission issue with accessing USB devices. The rule ships with the project and `cmake --install` puts it in `lib/udev/rules.d` under the install prefix, which udev reads for a `/usr` or `/usr/local` prefix, so installing is the normal fix.
+
+If you only built the project without installing, copy the rule by hand:
 
 1.  **Copy the udev rule**: Copy `udev/60-odin4.rules` to `/etc/udev/rules.d/60-odin4.rules`.
     ```bash

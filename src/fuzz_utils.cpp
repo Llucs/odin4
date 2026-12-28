@@ -16,9 +16,11 @@
 
 #include "odin4/fuzz_utils.h"
 #include "protocol/thor_protocol.h"
+#include "firmware/tar_md5_trailer.h"
+#include "lz4/lz4frame.h"
 #include <vector>
+#include <string>
 #include <cstring>
-#include <unordered_set>
 
 // PIT parsing - extracted from usb_device.cpp for fuzzing
 // This duplicates the core logic to make it accessible without modifications
@@ -63,7 +65,6 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
     pit_table.entries.clear();
     pit_table.entries.reserve(pit_table.entry_count);
 
-    std::unordered_set<uint32_t> seen_identifiers;
 
     for (uint32_t i = 0; i < pit_table.entry_count; ++i) {
         const size_t off = pit_table.header_size + static_cast<size_t>(i) * entry_size;
@@ -82,11 +83,140 @@ auto fuzz_parse_pit_bytes(PitTable& pit_table, const std::vector<unsigned char>&
         std::memcpy(e.fota_name, pit_data.data() + off + 100, 32);
 
         // Mirrors parse_pit_bytes(): empty names, identifier 0 and duplicate identifiers are accepted
-        // (as Heimdall's PitData::Unpack does).
-        (void) seen_identifiers.insert(e.identifier);
-
+        // (as Heimdall's PitData::Unpack does), so nothing is rejected here.
         pit_table.entries.push_back(e);
     }
 
     return true;
+}
+// LZ4 frame decompression, mirroring decompress_lz4_to_file(): same LZ4F calls, same
+// error handling, but from a memory buffer with a bounded output so a fuzz input cannot
+// balloon the process.
+void fuzz_lz4_decompress(const uint8_t* data, std::size_t size) {
+    if (data == nullptr || size == 0) {
+        return;
+    }
+
+    LZ4F_decompressionContext_t dctx;
+    if (LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION)) != 0U) {
+        return;
+    }
+    struct DctxCleanup {
+        LZ4F_decompressionContext_t ctx;
+        ~DctxCleanup() { LZ4F_freeDecompressionContext(ctx); }
+    } cleanup{dctx};
+
+    constexpr std::size_t kMaxOutput = 4U * 1024U * 1024U;
+    std::vector<unsigned char> out(64U * 1024U);
+
+    std::size_t consumed = 0;
+    std::size_t produced = 0;
+    while (consumed < size && produced < kMaxOutput) {
+        std::size_t dst_size = out.size();
+        std::size_t src_size = size - consumed;
+        const std::size_t ret =
+            LZ4F_decompress(dctx, out.data(), &dst_size, data + consumed, &src_size, nullptr);
+        if (LZ4F_isError(ret) != 0U) {
+            return;
+        }
+        consumed += src_size;
+        produced += dst_size;
+        if (ret == 0) {
+            break; // frame complete
+        }
+        if (src_size == 0 && dst_size == 0) {
+            break; // no progress, stop instead of spinning
+        }
+    }
+}
+
+namespace {
+
+// Mirrors parse_octal_u64() in firmware_package.cpp.
+auto fuzz_parse_octal(const char* field, std::size_t len, uint64_t& out) -> bool {
+    out = 0;
+    if (field == nullptr || len == 0) {
+        return true;
+    }
+    std::size_t i = 0;
+    while (i < len && (field[i] == ' ' || field[i] == '\t')) {
+        ++i;
+    }
+    if (i < len && field[i] == '\0') {
+        return true;
+    }
+    uint64_t value = 0;
+    bool saw_digit = false;
+    for (; i < len; ++i) {
+        const char c = field[i];
+        if (c == '\0' || c == ' ') {
+            break;
+        }
+        if (c < '0' || c > '7') {
+            return false;
+        }
+        value = (value << 3U) + static_cast<uint64_t>(c - '0');
+        saw_digit = true;
+    }
+    if (!saw_digit) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+// Mirrors tar_header_checksum_valid() in firmware_package.cpp, including the signed-sum variant.
+auto fuzz_tar_checksum_valid(const char* header) -> bool {
+    uint64_t expected = 0;
+    if (!fuzz_parse_octal(header + 148, 8, expected)) {
+        return false;
+    }
+    uint64_t sum_unsigned = 0;
+    int64_t sum_signed = 0;
+    for (int i = 0; i < 512; ++i) {
+        const auto u = (i >= 148 && i < 156) ? static_cast<unsigned char>(' ')
+                                             : static_cast<unsigned char>(header[i]);
+        sum_unsigned += static_cast<uint64_t>(u);
+        sum_signed += static_cast<int64_t>(static_cast<int8_t>(u));
+    }
+    if (expected == sum_unsigned) {
+        return true;
+    }
+    return sum_signed >= 0 && expected == static_cast<uint64_t>(sum_signed);
+}
+
+} // namespace
+
+// One 512-byte TAR header: validate it the way process_tar_file does, then read the two
+// fields it acts on, the entry name and the entry size.
+void fuzz_parse_tar_header(const uint8_t* data, std::size_t size) {
+    if (data == nullptr || size < 512) {
+        return;
+    }
+    const char* header = reinterpret_cast<const char*>(data);
+    if (!fuzz_tar_checksum_valid(header)) {
+        return;
+    }
+
+    std::size_t name_len = 0;
+    while (name_len < 100 && header[name_len] != '\0') {
+        ++name_len;
+    }
+    const std::string name(header, name_len);
+
+    uint64_t entry_size = 0;
+    const bool size_ok = fuzz_parse_octal(header + 124, 12, entry_size);
+    (void) name;
+    (void) entry_size;
+    (void) size_ok;
+}
+
+// The real .tar.md5 trailer locator, over the whole input.
+void fuzz_detect_md5_trailer(const uint8_t* data, std::size_t size) {
+    if (data == nullptr || size < 32) {
+        return;
+    }
+    const tar_md5::TrailerPos pos =
+        tar_md5::locate_trailer(reinterpret_cast<const char*>(data), size, 0);
+    (void) pos;
 }

@@ -1,0 +1,13 @@
+# The full directories, so an absolute CMAKE_INSTALL_LIBDIR or CMAKE_INSTALL_INCLUDEDIR from a
+# packager is used as given instead of being glued onto the prefix.
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=@CMAKE_INSTALL_FULL_LIBDIR@
+includedir=@CMAKE_INSTALL_FULL_INCLUDEDIR@
+
+Name: odin4
+Description: Samsung firmware flashing library
+Version: @ODIN4_VERSION_NUMBER@
+Libs: -L${libdir} -lodin4
+Libs.private: -lusb-1.0 -lcrypto++
+Cflags: -I${includedir}

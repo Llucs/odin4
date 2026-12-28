@@ -19,6 +19,7 @@
 #include <cstring>
 #include <lz4frame.h>
 #include "lz4/lz4.h"
+#include "odin4/fuzz_utils.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     try {
