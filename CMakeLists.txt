@@ -64,8 +64,14 @@ target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB
 
 # Consumers may link libodin4.a into their own shared library, which needs position
 # independent objects. Off by default: Debian policy asks for a non-PIC static archive,
-# Fedora's guidance asks for PIC, so the packager chooses.
-option(ODIN4_STATIC_PIC "Build libodin4.a with position-independent code" OFF)
+# Fedora's guidance asks for PIC, so the packager chooses. A build that already set
+# CMAKE_POSITION_INDEPENDENT_CODE=ON keeps that setting unless this option overrides it.
+if(CMAKE_POSITION_INDEPENDENT_CODE)
+    set(_ODIN4_STATIC_PIC_DEFAULT ON)
+else()
+    set(_ODIN4_STATIC_PIC_DEFAULT OFF)
+endif()
+option(ODIN4_STATIC_PIC "Build libodin4.a with position-independent code" ${_ODIN4_STATIC_PIC_DEFAULT})
 set_target_properties(odin4_static PROPERTIES POSITION_INDEPENDENT_CODE ${ODIN4_STATIC_PIC})
 
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
@@ -90,7 +96,12 @@ foreach(target odin4_static odin4_shared)
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIR})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_STATIC_LIB})
     else()
+        # The library directories have to be passed explicitly: the CRYPTOPP_LIBRARIES list only
+        # carries the library names, so a Crypto++ installed outside the default libdir would
+        # not link. pkg_search_module does not create an imported target on every CMake version
+        # this project supports, so the variables stay.
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIRS})
+        target_link_directories(${target} PRIVATE ${CRYPTOPP_LIBRARY_DIRS})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_LIBRARIES})
     endif()
     target_link_libraries(${target} PRIVATE ${LIBUSB_LIBRARIES} lz4_lib)

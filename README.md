@@ -136,6 +136,8 @@ sudo apt-get install -y cmake ninja-build zip make pkg-config g++ git \
 sudo dnf install -y cmake ninja-build zip make pkg-config gcc-c++ git libstdc++-static libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
 ```
 
+The build needs C++23 `std::format`, which means GCC 13 or newer. Fedora 39 and later ship it as `gcc-c++`; on RHEL 9 the system compiler is GCC 11, so install `gcc-toolset-13` (or newer) and point the build at it with `-DCMAKE_C_COMPILER` and `-DCMAKE_CXX_COMPILER`.
+
 The `odin4` CLI and the library need only libusb and Crypto++. Qt6 is needed by the GUI, which is built by default: pass `-DODIN4_BUILD_GUI=OFF` to the configure step to build without it. `git` is optional, without it the version string is the bare number instead of `<version>-<short sha>`.
 
 ### Building from Source
