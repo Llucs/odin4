@@ -492,7 +492,7 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
 
 auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const PitTable& pit_table, bool do_flash,
                       bool allow_unknown, bool efs_clear, bool boot_update,
-                      std::unordered_set<uint32_t>* shared_partition_ids) -> ExitCode {
+                      std::unordered_set<uint32_t>* shared_partition_ids, TarValidation validation) -> ExitCode {
     // End-to-end TAR processing entry point:
     //  1) validate archive integrity (TAR/MD5),
     //  2) enumerate and validate package entries against PIT/partition policy,
@@ -507,9 +507,11 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
     if (ec != ExitCode::Success) {
         return ec;
     }
-    ec = verify_tar_md5(tar_path, md5_info);
-    if (ec != ExitCode::Success) {
-        return ec;
+    if (validation != TarValidation::PitOnly) {
+        ec = verify_tar_md5(tar_path, md5_info);
+        if (ec != ExitCode::Success) {
+            return ec;
+        }
     }
 
     // Open archive stream and determine total readable size used by the
@@ -536,8 +538,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
     }
 
     std::unordered_set<uint32_t> local_partition_ids;
-    std::unordered_set<uint32_t>& used_partition_ids =
-        shared_partition_ids != nullptr ? *shared_partition_ids : local_partition_ids;
+    std::unordered_set<std::string> local_entry_names;
     size_t flashable_entries = 0;
     bool saw_end_marker = false;
 
@@ -736,6 +737,52 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             continue;
         }
 
+        if (validation == TarValidation::FileOnly) {
+            // No PIT yet: check what the file alone can prove. Entry-to-PIT
+            // matching happens in the PitOnly pass after request_pit.
+            if (data_size == 0) {
+                log_error("Archive entry is empty: " + filename);
+                return ExitCode::Firmware;
+            }
+            if (!local_entry_names.insert(base_name_sanitized).second) {
+                log_error("Archive contains multiple entries named: " + basename);
+                return ExitCode::Firmware;
+            }
+            if (ends_with_case_insensitive(to_lower_copy(basename), ".lz4")) {
+                uint64_t decompressed_size = 0;
+                if (!decompress_lz4_to_file(file, data_size, "/dev/null", &decompressed_size)) {
+                    log_error("LZ4 integrity check failed: " + filename);
+                    return ExitCode::Firmware;
+                }
+                if (decompressed_size == 0) {
+                    log_error("LZ4 entry decompresses to zero bytes: " + filename);
+                    return ExitCode::Firmware;
+                }
+                file.clear();
+                file.seekg(static_cast<std::streamoff>(data_start + data_size));
+                if (!file) {
+                    log_error("Failed to skip archive entry data: " + filename);
+                    return ExitCode::Firmware;
+                }
+            } else {
+                ec = skip_entry_data(data_size);
+                if (ec != ExitCode::Success) {
+                    return ec;
+                }
+                // skip_entry_data consumed the padding too.
+                ++flashable_entries;
+                continue;
+            }
+            ++flashable_entries;
+            const uint64_t padding = (512 - (data_size % 512)) % 512;
+            file.seekg(static_cast<std::streamoff>(padding), std::ios::cur);
+            if (!file) {
+                log_error("Failed to skip archive padding for: " + filename);
+                return ExitCode::Firmware;
+            }
+            continue;
+        }
+
         const PitEntry* pit_entry = odin4::pit_match::select_entry(pit_table, basename, base_name_sanitized, filename_lower);
         const std::string partition_name =
             pit_entry != nullptr ? odin4::pit_match::field_to_string(pit_entry->partition_name, 32) : std::string();
@@ -753,10 +800,14 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             return ExitCode::Pit;
         }
 
-        if (!used_partition_ids.insert(pit_entry->identifier).second) {
-            log_error("Multiple entries for the same PIT partition identifier: " +
+        if (!local_partition_ids.insert(pit_entry->identifier).second) {
+            log_error("Archive contains multiple entries for the same PIT partition identifier: " +
                       std::to_string(pit_entry->identifier));
             return ExitCode::Pit;
+        }
+        if (shared_partition_ids != nullptr && !shared_partition_ids->insert(pit_entry->identifier).second) {
+            log_warn("Partition " + partition_name +
+                     " appears in more than one archive; the later archive wins.");
         }
         if (data_size == 0) {
             log_error("Archive entry is empty: " + filename);
@@ -789,7 +840,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 }
             }
             if (!compressed_ok) {
-                if (!do_flash) {
+                if (!do_flash && validation != TarValidation::PitOnly) {
                     // Validation pass: actually decompress (to /dev/null) so a
                     // corrupt LZ4 frame is caught before anything is flashed,
                     // not halfway through writing the partition.

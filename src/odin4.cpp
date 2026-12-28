@@ -178,6 +178,29 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
     UsbDevice usb;
     const UsbSelectionCriteria criteria = criteria_from_config(cfg);
 
+    const std::vector<std::pair<std::string, std::string>> archives = {
+        {"BL", cfg.bootloader}, {"AP", cfg.ap}, {"CP", cfg.cp}, {"CSC", cfg.csc}, {"UMS", cfg.ums}};
+
+    // File validation first, before the device is even opened: MD5, TAR
+    // structure and LZ4 integrity on multi-GB firmware can take minutes,
+    // and the bootloader should not sit in an open session (or a
+    // handshake) while that happens. Only the PIT match needs the device.
+    if (has_any_firmware_files(cfg)) {
+        log_info("Validating firmware files...");
+        const PitTable no_pit;
+        for (const auto& item : archives) {
+            if (item.second.empty()) {
+                continue;
+            }
+            ExitCode rc = process_tar_file(item.second, usb, no_pit, false, cfg.allow_unknown, cfg.efs_clear,
+                                           cfg.boot_update, nullptr, TarValidation::FileOnly);
+            if (rc != ExitCode::Success) {
+                log_error("Firmware validation failed; nothing was flashed.");
+                return to_public_exit_code(rc);
+            }
+        }
+    }
+
     // Phase 1: locate and open a Download Mode target using explicit selection criteria.
     if (!usb.open_device(cfg.device_path, criteria)) {
         // Keep open failures user-actionable by specializing common causes.
@@ -221,9 +244,6 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
             return OdinExitCode::Pit;
         }
 
-        const std::vector<std::pair<std::string, std::string>> archives = {
-            {"BL", cfg.bootloader}, {"AP", cfg.ap}, {"CP", cfg.cp}, {"CSC", cfg.csc}, {"UMS", cfg.ums}};
-
         // Same order as Heimdall (FlashAction::Execute): total transfer size first, then the PIT.
         {
             uint64_t total_bytes = 0;
@@ -248,20 +268,19 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
         }
         log_info(std::format("PIT received with {} entries.", pit.entries.size()));
 
-        // Preflight: validate every archive end to end (MD5, TAR structure
-        // and end-of-archive, PIT match, LZ4 integrity, duplicates across
-        // archives) before the first byte is written. Without this, a bad
-        // AP/CP/CSC was only discovered after earlier archives had already
-        // been flashed, leaving a half-written firmware.
+        // PIT preflight: every entry of every archive must match the PIT
+        // before the first byte is written. Without this, a bad AP/CP/CSC
+        // was only discovered after earlier archives had already been
+        // flashed, leaving a half-written firmware. The slow file checks
+        // already ran before the handshake; this pass is fast.
         if (!cfg.dry_run) {
-            log_info("Validating all archives before flashing...");
             std::unordered_set<uint32_t> preflight_partition_ids;
             for (const auto& item : archives) {
                 if (item.second.empty()) {
                     continue;
                 }
                 ExitCode rc = process_tar_file(item.second, usb, pit, false, cfg.allow_unknown, cfg.efs_clear,
-                                               cfg.boot_update, &preflight_partition_ids);
+                                               cfg.boot_update, &preflight_partition_ids, TarValidation::PitOnly);
                 if (rc != ExitCode::Success) {
                     log_error("Validation failed; nothing was flashed.");
                     usb.end_session();
@@ -277,7 +296,7 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
                 continue;
             }
             ExitCode rc = process_tar_file(item.second, usb, pit, !cfg.dry_run, cfg.allow_unknown, cfg.efs_clear,
-                                           cfg.boot_update, &flashed_partition_ids);
+                                           cfg.boot_update, &flashed_partition_ids, TarValidation::PitOnly);
             if (rc != ExitCode::Success) {
                 if (!cfg.dry_run && rc == ExitCode::Protocol) {
                     log_error("Flash stopped. Restart the device into Download Mode before trying again.");

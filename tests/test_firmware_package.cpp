@@ -131,10 +131,17 @@ void test_FirmwarePackage_UnknownEntryRejected() {
     EXPECT_TRUE(validate(tar) != ExitCode::Success);
 }
 
-void test_FirmwarePackage_DuplicateAcrossArchivesRejected() {
+void test_FirmwarePackage_DuplicateAcrossArchivesWarnsOnly() {
+    // A real firmware set may repeat a partition across archives; the
+    // later archive wins, so this warns instead of failing.
     std::unordered_set<uint32_t> shared;
     EXPECT_TRUE(validate(tar_entry("boot.img", "A") + tar_end(), &shared) == ExitCode::Success);
-    EXPECT_TRUE(validate(tar_entry("boot.img", "B") + tar_end(), &shared) != ExitCode::Success);
+    EXPECT_TRUE(validate(tar_entry("boot.img", "B") + tar_end(), &shared) == ExitCode::Success);
+}
+
+void test_FirmwarePackage_DuplicateInsideArchiveRejected() {
+    const std::string tar = tar_entry("boot.img", "A") + tar_entry("boot.img", "B") + tar_end();
+    EXPECT_TRUE(validate(tar) != ExitCode::Success);
 }
 
 void test_FirmwarePackage_NoFlashableEntriesRejected() {
@@ -177,11 +184,48 @@ void test_FirmwarePackage_Lz4MissingEndMarkerRejected() {
     EXPECT_TRUE(validate(tar_entry("boot.img.lz4", frame) + tar_end()) != ExitCode::Success);
 }
 
+void test_FirmwarePackage_TarMd5ValidPasses() {
+    // MD5 of tar_entry("boot.img", "BOOTDATA") + tar_end(), computed offline.
+    const std::string tar = tar_entry("boot.img", "BOOTDATA") + tar_end();
+    const std::string path = write_temp(tar + "dc94b996a9611ce238209e06d14e8a38  firmware.tar\n", ".tar.md5");
+    UsbDevice usb;
+    const PitTable table = make_table();
+    const ExitCode rc = process_tar_file(path, usb, table, false);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(rc == ExitCode::Success);
+}
+
+void test_FirmwarePackage_TarMd5MismatchRejected() {
+    const std::string tar = tar_entry("boot.img", "BOOTDATA") + tar_end();
+    const std::string path = write_temp(tar + "00000000000000000000000000000000  firmware.tar\n", ".tar.md5");
+    UsbDevice usb;
+    const PitTable table = make_table();
+    const ExitCode rc = process_tar_file(path, usb, table, false);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(rc != ExitCode::Success);
+}
+
+void test_FirmwarePackage_FileOnlySkipsPitMatch() {
+    // The pre-handshake pass cannot know the PIT yet: an unknown entry
+    // passes file validation and is caught by the PIT pass instead.
+    const std::string path = write_temp(tar_entry("mystery.img", "???") + tar_end());
+    UsbDevice usb;
+    const PitTable table = make_table();
+    const ExitCode file_rc =
+        process_tar_file(path, usb, table, false, false, false, false, nullptr, TarValidation::FileOnly);
+    const ExitCode pit_rc =
+        process_tar_file(path, usb, table, false, false, false, false, nullptr, TarValidation::PitOnly);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(file_rc == ExitCode::Success);
+    EXPECT_TRUE(pit_rc != ExitCode::Success);
+}
+
 REGISTER_TEST(FirmwarePackage, ValidArchivePasses);
 REGISTER_TEST(FirmwarePackage, TruncatedArchiveRejected);
 REGISTER_TEST(FirmwarePackage, DataAfterEndMarkerRejected);
 REGISTER_TEST(FirmwarePackage, UnknownEntryRejected);
-REGISTER_TEST(FirmwarePackage, DuplicateAcrossArchivesRejected);
+REGISTER_TEST(FirmwarePackage, DuplicateAcrossArchivesWarnsOnly);
+REGISTER_TEST(FirmwarePackage, DuplicateInsideArchiveRejected);
 REGISTER_TEST(FirmwarePackage, NoFlashableEntriesRejected);
 REGISTER_TEST(FirmwarePackage, ValidLz4Passes);
 REGISTER_TEST(FirmwarePackage, CorruptLz4RejectedInValidation);
@@ -190,3 +234,6 @@ REGISTER_TEST(FirmwarePackage, EmptyRawImageRejected);
 REGISTER_TEST(FirmwarePackage, EmptyLz4ImageRejected);
 REGISTER_TEST(FirmwarePackage, Lz4TrailingBytesRejected);
 REGISTER_TEST(FirmwarePackage, Lz4MissingEndMarkerRejected);
+REGISTER_TEST(FirmwarePackage, TarMd5ValidPasses);
+REGISTER_TEST(FirmwarePackage, TarMd5MismatchRejected);
+REGISTER_TEST(FirmwarePackage, FileOnlySkipsPitMatch);
