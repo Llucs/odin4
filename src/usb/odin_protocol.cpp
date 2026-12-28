@@ -926,7 +926,14 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
             if (device_touched != nullptr) *device_touched = true;
             return false;
         }
-        if (!odin_fail_check(rsp, "RequestFileFlashCompressed", 0x66)) return false;
+        if (!odin_fail_check(rsp, "RequestFileFlashCompressed", 0x66)) {
+            // A reply with an unexpected id may be stale or garbled, so the bootloader can be in compressed
+            // mode anyway. Only BOOTLOADER_FAIL and a negative ack for this request are clean rejections.
+            if (device_touched != nullptr && classify_compressed_reply(rsp, 0x66) == CompressedReplyOutcome::Garbled) {
+                *device_touched = true;
+            }
+            return false;
+        }
         if (device_touched != nullptr) *device_touched = true;
     }
 
