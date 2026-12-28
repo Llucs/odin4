@@ -16,6 +16,8 @@
 
 #include "firmware/firmware_package.h"
 #include "firmware/tar_md5_trailer.h"
+#include "firmware/name_utils.h"
+#include "firmware/pit_match.h"
 #include "core/logger.h"
 
 #include <cstdint>
@@ -51,11 +53,6 @@ using tar_md5::is_hex_char;
 
 auto is_hex32(const std::string& s) -> bool {
     return s.size() == 32 && std::ranges::all_of(s, [](unsigned char c) { return is_hex_char(c); });
-}
-
-auto to_lower_copy(std::string s) -> std::string {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
 }
 
 auto ends_with_case_insensitive(const std::string& s, const std::string& suffix) -> bool {
@@ -317,22 +314,6 @@ auto base_name_from_path(const std::string& p) -> std::string {
     return p.substr(pos + 1);
 }
 } // namespace
-
-auto sanitize_filename(const std::string& filename) -> std::string {
-    std::string sanitized = filename;
-    size_t last_dot = sanitized.find_last_of('.');
-    while (last_dot != std::string::npos) {
-        std::string ext = sanitized.substr(last_dot);
-        std::string ext_lower = to_lower_copy(ext);
-        if (ext_lower == ".lz4" || ext_lower == ".ext4" || ext_lower == ".img" || ext_lower == ".bin") {
-            sanitized = sanitized.substr(0, last_dot);
-            last_dot = sanitized.find_last_of('.');
-        } else {
-            break;
-        }
-    }
-    return sanitized;
-}
 
 auto check_md5_signature(const std::string& file_path) -> bool {
     TarMd5Info info;
@@ -655,18 +636,6 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         return ExitCode::Firmware;
     }
 
-    auto pit_field_to_string = [](const char* field, size_t max_len) -> std::string {
-        size_t n = 0;
-        while (n < max_len && field[n] != '\0') {
-            ++n;
-        }
-        std::string s(field, n);
-        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
-            s.pop_back();
-        }
-        return s;
-    };
-
     std::unordered_set<uint32_t> used_partition_ids;
 
     std::string pending_gnu_long_name;
@@ -884,32 +853,9 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             continue;
         }
 
-        const PitEntry* pit_entry = nullptr;
-        std::string partition_name;
-
-        for (const auto& entry : pit_table.entries) {
-            const std::string pit_file = pit_field_to_string(entry.file_name, 32);
-            const std::string pit_part = pit_field_to_string(entry.partition_name, 32);
-            const std::string pit_file_s = to_lower_copy(sanitize_filename(pit_file));
-            const std::string pit_part_s = to_lower_copy(sanitize_filename(pit_part));
-
-            if (!pit_file.empty() &&
-                (pit_file_s == base_name_sanitized || to_lower_copy(pit_file) == to_lower_copy(basename))) {
-                pit_entry = &entry;
-                partition_name = pit_part;
-                break;
-            }
-            if (pit_part_s == base_name_sanitized) {
-                pit_entry = &entry;
-                partition_name = pit_part;
-                break;
-            }
-            if (!pit_file.empty() && to_lower_copy(pit_file) == filename_lower) {
-                pit_entry = &entry;
-                partition_name = pit_part;
-                break;
-            }
-        }
+        const PitEntry* pit_entry = odin4::pit_match::select_entry(pit_table, basename, base_name_sanitized, filename_lower);
+        const std::string partition_name =
+            pit_entry != nullptr ? odin4::pit_match::field_to_string(pit_entry->partition_name, 32) : std::string();
 
         if (pit_entry == nullptr) {
             if (allow_unknown) {
@@ -944,7 +890,15 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         if (is_lz4) {
             bool compressed_ok = false;
             if (do_flash && usb_device.supports_compressed()) {
-                compressed_ok = usb_device.flash_partition_stream_compressed(file, data_size, *pit_entry, is_large, efs_clear, boot_update);
+                bool compressed_started = false;
+                compressed_ok = usb_device.flash_partition_stream_compressed(file, data_size, *pit_entry, is_large,
+                                                                             efs_clear, boot_update, &compressed_started);
+                if (!compressed_ok && compressed_started) {
+                    // The bootloader is already inside a compressed transfer; sending an uncompressed
+                    // request now would desynchronise the session. Stop instead of falling back.
+                    log_error("Compressed transfer failed after it had started; the session cannot be resumed.");
+                    return ExitCode::Protocol;
+                }
             }
             if (!compressed_ok) {
                 if (do_flash) {

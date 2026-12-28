@@ -63,7 +63,6 @@ class UsbDevice {
     int odin_flash_timeout_ms = 180000;
     int odin_flash_packet_size = 1048576;
     int odin_flash_sequence_count = 30;
-    bool odin_supports_zlp = true;
     bool odin_supports_compressed = false;
 
     auto odin_handshake() -> bool;
@@ -73,14 +72,15 @@ class UsbDevice {
     auto odin_reboot_to_odin() -> bool;
     auto odin_request_device_type(std::string& out_type) -> bool;
     auto odin_set_total_bytes(uint64_t total_bytes) -> bool;
-    auto odin_reset_flash_count() -> bool;
     auto odin_request_file_flash() -> bool;
     auto odin_request_sequence_flash(uint32_t aligned_size) -> bool;
-    auto odin_send_file_part_and_ack(const unsigned char* data, size_t size, uint32_t expected_index) -> bool;
+    // Heimdall frames file parts as: [ZLP before every part except the first of a sequence] part,
+    // read ack. No ZLP is sent after a part (zlp_before == true for parts 1..n).
+    auto odin_send_file_part_and_ack(const unsigned char* data, size_t size, uint32_t expected_index,
+                                     bool zlp_before) -> bool;
     auto odin_end_sequence_flash(const PitEntry& pit_entry, uint32_t real_size, uint32_t is_last,
                                  bool efs_clear = false, bool boot_update = false) -> bool;
 
-    auto odin_request_file_flash_compressed() -> bool;
     auto odin_request_sequence_flash_compressed(uint32_t compressed_size) -> bool;
     auto odin_end_sequence_flash_compressed(const PitEntry& pit_entry, uint32_t compressed_size, uint32_t is_last,
                                             bool efs_clear = false, bool boot_update = false) -> bool;
@@ -91,10 +91,15 @@ class UsbDevice {
                                       std::vector<std::pair<uint64_t,uint64_t>>& index) -> bool;
     auto odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
                       std::vector<unsigned char>& rsp, int timeout_ms, int read_attempts = USB_RETRY_COUNT) -> bool;
+    // Validates an 8-byte response box: BOOTLOADER_FAIL, the echoed command id (as Heimdall's
+    // ResponsePacket::Unpack does) and negative ack codes are errors. Heimdall additionally requires
+    // ack == 0 for the total-size and file-part-size replies (require_zero_ack).
     static auto odin_fail_check(const std::vector<unsigned char>& rsp, const std::string& context,
-                                bool allow_progress, int32_t expected_id = -1) -> bool;
+                                int32_t expected_id, bool require_zero_ack = false) -> bool;
+    // Sends one 1024-byte request box without reading the reply.
+    auto odin_send_request(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size) -> bool;
 
-    auto bulk_write_all(const void* data, size_t size, int timeout_ms) -> bool;
+    auto bulk_write_all(const void* data, size_t size, int timeout_ms, bool terminate_with_zlp = true) -> bool;
     auto bulk_read_once(void* data, size_t size, int* actual_length, int timeout_ms,
                         int max_attempts = USB_RETRY_COUNT, bool log_failures = true) -> bool;
     auto open_device_once(const std::string& specific_path, const UsbSelectionCriteria& criteria) -> bool;
@@ -126,8 +131,12 @@ class UsbDevice {
     auto receive_pit_table(PitTable& pit_table) -> bool;
     auto flash_partition_stream(std::istream& stream, uint64_t size, const PitEntry& pit_entry,
                                 bool large_partition, bool efs_clear = false, bool boot_update = false) -> bool;
+    // device_touched is set to true once the bootloader has been put into compressed mode (or a reply
+    // to that request was lost). If it is still false after a failure, nothing was sent that changes the
+    // session state and the caller may retry through the uncompressed path.
     auto flash_partition_stream_compressed(std::istream& stream, uint64_t compressed_size, const PitEntry& pit_entry,
-                                           bool large_partition, bool efs_clear = false, bool boot_update = false) -> bool;
+                                           bool large_partition, bool efs_clear = false, bool boot_update = false,
+                                           bool* device_touched = nullptr) -> bool;
     auto end_file_transfer(uint32_t partition_id) -> bool;
     auto send_control(uint32_t control_type) -> bool;
     auto notify_total_bytes(uint64_t total) -> bool;

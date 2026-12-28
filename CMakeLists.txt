@@ -120,6 +120,7 @@ if(ODIN4_BUILD_TESTS)
         tests/test_odin_types.cpp
         tests/test_logger.cpp
         tests/test_tar_md5_trailer.cpp
+        tests/test_pit_match.cpp
     )
     
     add_executable(odin4_tests ${ODIN4_TEST_SOURCES})

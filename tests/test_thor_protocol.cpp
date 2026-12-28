@@ -164,7 +164,7 @@ void test_OdinProtocol_RqtPitComplete_Value() {
 REGISTER_TEST(OdinProtocol, RqtPitComplete_Value);
 
 void test_OdinProtocol_HandshakeStringSize() {
-    EXPECT_EQ(kOdinHandshakeUsbSize, 5u);
+    EXPECT_EQ(kOdinHandshakeUsbSize, 4u);
     EXPECT_EQ(kLokeResponseSize, 4u);
 }
 REGISTER_TEST(OdinProtocol, HandshakeStringSize);
@@ -186,3 +186,77 @@ void test_OdinProtocol_ResponseFromLe() {
     EXPECT_EQ(r.ack, 0);
 }
 REGISTER_TEST(OdinProtocol, ResponseFromLe);
+
+void test_OdinProtocol_InitTargetInfo_Decode() {
+    // Bits 16..30 = protocol version, bit 31 = compressed download support.
+    InitTargetInfo legacy;
+    legacy.ack_word = 0;
+    EXPECT_EQ(static_cast<int>(legacy.protocol()), 1);
+    EXPECT_EQ(legacy.supports_compressed_download(), false);
+
+    InitTargetInfo v3;
+    v3.ack_word = 0x00030000u;
+    EXPECT_EQ(static_cast<int>(v3.protocol()), 3);
+    EXPECT_EQ(v3.supports_compressed_download(), false);
+
+    InitTargetInfo v3c;
+    v3c.ack_word = 0x80030000u;
+    EXPECT_EQ(static_cast<int>(v3c.protocol()), 3);
+    EXPECT_EQ(v3c.supports_compressed_download(), true);
+}
+REGISTER_TEST(OdinProtocol, InitTargetInfo_Decode);
+
+void test_OdinProtocol_ClassifyCompressedReply_Accepted() {
+    EXPECT_TRUE(classify_compressed_reply(0x66, 0, 0x66) == CompressedReplyOutcome::Accepted);
+    EXPECT_TRUE(classify_compressed_reply(0x66, 512, 0x66) == CompressedReplyOutcome::Accepted);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReply_Accepted);
+
+void test_OdinProtocol_ClassifyCompressedReply_BootloaderFailIsClean() {
+    // BOOTLOADER_FAIL is an explicit refusal, so the session stays usable for the uncompressed path.
+    EXPECT_TRUE(classify_compressed_reply(BOOTLOADER_FAIL, -1, 0x66) == CompressedReplyOutcome::CleanRejection);
+    EXPECT_TRUE(classify_compressed_reply(BOOTLOADER_FAIL, 0, 0x66) == CompressedReplyOutcome::CleanRejection);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReply_BootloaderFailIsClean);
+
+void test_OdinProtocol_ClassifyCompressedReply_NegativeAckIsClean() {
+    EXPECT_TRUE(classify_compressed_reply(0x66, -4, 0x66) == CompressedReplyOutcome::CleanRejection);
+    EXPECT_TRUE(classify_compressed_reply(0x66, -1, 0x66) == CompressedReplyOutcome::CleanRejection);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReply_NegativeAckIsClean);
+
+void test_OdinProtocol_ClassifyCompressedReply_UnexpectedIdIsGarbled() {
+    // A reply for a different request may be stale or out of order: the bootloader can be in
+    // compressed mode even though the reply looks like a failure.
+    EXPECT_TRUE(classify_compressed_reply(0x67, 0, 0x66) == CompressedReplyOutcome::Garbled);
+    EXPECT_TRUE(classify_compressed_reply(0x64, -4, 0x66) == CompressedReplyOutcome::Garbled);
+    EXPECT_TRUE(classify_compressed_reply(0, 0, 0x66) == CompressedReplyOutcome::Garbled);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReply_UnexpectedIdIsGarbled);
+
+void test_OdinProtocol_ClassifyCompressedReplyBox_ShortBoxIsGarbled() {
+    const std::vector<unsigned char> empty;
+    EXPECT_TRUE(classify_compressed_reply(empty, 0x66) == CompressedReplyOutcome::Garbled);
+    const std::vector<unsigned char> short_box = {0x66, 0x00, 0x00};
+    EXPECT_TRUE(classify_compressed_reply(short_box, 0x66) == CompressedReplyOutcome::Garbled);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReplyBox_ShortBoxIsGarbled);
+
+void test_OdinProtocol_ClassifyCompressedReplyBox_ReadsLittleEndian() {
+    // 0x66 and a zero ack, as the device sends them: id little endian, then ack little endian.
+    const std::vector<unsigned char> accepted = {0x66, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_TRUE(classify_compressed_reply(accepted, 0x66) == CompressedReplyOutcome::Accepted);
+
+    // BOOTLOADER_FAIL (0xFFFFFFFF) with a zero ack.
+    const std::vector<unsigned char> failed = {0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_TRUE(classify_compressed_reply(failed, 0x66) == CompressedReplyOutcome::CleanRejection);
+
+    // A negative ack for this request (-4, Ext4) is a clean rejection too.
+    const std::vector<unsigned char> negative = {0x66, 0x00, 0x00, 0x00, 0xFC, 0xFF, 0xFF, 0xFF};
+    EXPECT_TRUE(classify_compressed_reply(negative, 0x66) == CompressedReplyOutcome::CleanRejection);
+
+    // A reply for another request is garbled, whatever its ack says.
+    const std::vector<unsigned char> other = {0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    EXPECT_TRUE(classify_compressed_reply(other, 0x66) == CompressedReplyOutcome::Garbled);
+}
+REGISTER_TEST(OdinProtocol, ClassifyCompressedReplyBox_ReadsLittleEndian);

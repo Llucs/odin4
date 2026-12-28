@@ -71,7 +71,7 @@ UsbDevice::~UsbDevice() {
     }
 }
 
-auto UsbDevice::bulk_write_all(const void* data, size_t size, int timeout_ms) -> bool {
+auto UsbDevice::bulk_write_all(const void* data, size_t size, int timeout_ms, bool terminate_with_zlp) -> bool {
     const auto* ptr = static_cast<const unsigned char*>(data);
     size_t offset = 0;
     for (int attempt = 0; attempt < USB_RETRY_COUNT; ++attempt) {
@@ -91,8 +91,10 @@ auto UsbDevice::bulk_write_all(const void* data, size_t size, int timeout_ms) ->
             if (actual_length <= 0) break;
         }
         if (offset == size) {
-            if (odin_supports_zlp && endpoint_out_max_packet != 0 && (size % endpoint_out_max_packet) == 0) {
-                if (!send_zlp(std::min(timeout_ms, USB_TIMEOUT_ZLP))) odin_supports_zlp = false;
+            // A failed ZLP is not fatal and does not switch ZLPs off for the rest of the session:
+            // Heimdall keeps sending one after every packet.
+            if (terminate_with_zlp && endpoint_out_max_packet != 0 && (size % endpoint_out_max_packet) == 0) {
+                (void) send_zlp(std::min(timeout_ms, USB_TIMEOUT_ZLP));
             }
             return true;
         }

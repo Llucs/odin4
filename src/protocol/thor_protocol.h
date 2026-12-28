@@ -6,6 +6,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 #if defined(__has_include)
 #if __has_include(<endian.h>)
@@ -103,29 +104,61 @@ enum class ProtocolVersion : int16_t {
     PROTOCOL_VER5 = 5,
 };
 
-// InitTargetInfo extracted from the ack word returned by RQT_INIT_TARGET
+// InitTargetInfo extracted from the ack word returned by RQT_INIT_TARGET.
+// This is the single place that decodes the word; odin_begin_session() uses it. Layout as
+// implemented by the host code: bits 16..30 = bootloader protocol version, bit 31 = compressed
+// download support. (Heimdall only tests the whole word against zero.)
 struct InitTargetInfo {
     uint32_t ack_word = 0;
 
     ProtocolVersion protocol() const noexcept {
-        auto raw = static_cast<uint16_t>((ack_word >> 16) & 0xFFFFu);
+        auto raw = static_cast<uint16_t>((ack_word >> 16) & 0x7FFFu);
         if (raw == 0) return ProtocolVersion::PROTOCOL_VER1;
         return static_cast<ProtocolVersion>(static_cast<int16_t>(raw));
     }
 
     bool supports_compressed_download() const noexcept {
-        return (ack_word & 0x8000u) != 0;
+        return (ack_word & 0x80000000u) != 0;
     }
 };
 
 // Sentinel value indicating bootloader failure in response id field
 constexpr int32_t BOOTLOADER_FAIL = -1; // 0xFFFFFFFF
 
+// How the reply to the request that switches the device to compressed mode (0x66/0x05) must be read.
+//
+// A clean rejection leaves the session in sync: the bootloader answered this request and refused it, so
+// the caller may still fall back to the uncompressed path. That covers BOOTLOADER_FAIL and a negative ack
+// for this request. Any other reply id may be a stale or garbled answer, so the bootloader can be in
+// compressed mode even though the reply looks like a failure, and the session must not be reused.
+enum class CompressedReplyOutcome { Accepted, CleanRejection, Garbled };
+
+inline auto classify_compressed_reply(int32_t reply_id, int32_t reply_code, int32_t expected_id)
+    -> CompressedReplyOutcome {
+    if (reply_id == BOOTLOADER_FAIL) return CompressedReplyOutcome::CleanRejection;
+    if (reply_id != expected_id) return CompressedReplyOutcome::Garbled;
+    if (reply_code < 0) return CompressedReplyOutcome::CleanRejection;
+    return CompressedReplyOutcome::Accepted;
+}
+
+// Same decision for a raw response box: id in bytes 0..3, ack in 4..7, little endian. A box shorter than
+// eight bytes cannot be a valid reply, so it counts as garbled.
+inline auto classify_compressed_reply(const std::vector<unsigned char>& box, int32_t expected_id)
+    -> CompressedReplyOutcome {
+    if (box.size() < 8) return CompressedReplyOutcome::Garbled;
+    int32_t id = 0;
+    int32_t code = 0;
+    std::memcpy(&id, box.data(), sizeof(id));
+    std::memcpy(&code, box.data() + 4, sizeof(code));
+    return classify_compressed_reply(static_cast<int32_t>(le32toh(static_cast<uint32_t>(id))),
+                                     static_cast<int32_t>(le32toh(static_cast<uint32_t>(code))), expected_id);
+}
+
 // Handshake magic strings (exact byte counts)
-constexpr char kOdinHandshakeUsb[] = { 'O', 'D', 'I', 'N', '\0' }; // 5 bytes
+constexpr char kOdinHandshakeUsb[] = { 'O', 'D', 'I', 'N' };        // 4 bytes (no terminator on the wire)
 constexpr char kLokeResponse[]     = { 'L', 'O', 'K', 'E' };        // 4 bytes
 
-constexpr std::size_t kOdinHandshakeUsbSize = 5;
+constexpr std::size_t kOdinHandshakeUsbSize = 4;
 constexpr std::size_t kLokeResponseSize     = 4;
 
 // PIT download chunk size (used for legacy protocol)
