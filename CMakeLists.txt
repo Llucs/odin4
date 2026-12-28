@@ -34,7 +34,7 @@ if (CRYPTOPP_INCLUDE_DIR AND CRYPTOPP_STATIC_LIB AND CRYPTOPP_STATIC_LIB MATCHES
 else()
     set(CRYPTOPP_USE_STATIC OFF)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(CRYPTOPP REQUIRED libcrypto++)
+    pkg_search_module(CRYPTOPP REQUIRED libcrypto++ libcryptopp)
 endif()
 
 # The version number lives in src/odin4.cpp; the git SHA is appended at configure time.
