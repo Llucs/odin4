@@ -159,3 +159,44 @@ foreach(target ${ODIN4_ALL_TARGETS})
         endif()
     endif()
 endforeach()
+
+# Installation
+#
+# GNUInstallDirs provides the standard layout (bin, lib, include, share/doc) and the usual
+# CMAKE_INSTALL_* overrides for packagers. The udev rule directory is a cache variable because
+# distributions disagree on /lib/udev versus /usr/lib/udev.
+include(GNUInstallDirs)
+
+# Relative by default so the rule follows the install prefix (and DESTDIR). A STRING cache entry,
+# because a PATH entry would be made absolute against the build directory at configure time.
+set(ODIN4_UDEV_RULES_DIR "${CMAKE_INSTALL_LIBDIR}/udev/rules.d"
+    CACHE STRING "Directory for the udev rule, relative to the install prefix by default")
+
+install(TARGETS odin4 odin4_shared
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+)
+
+if(ODIN4_BUILD_GUI)
+    install(TARGETS odin4-gui
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+endif()
+
+install(FILES include/odin4/odin4.h
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/odin4"
+)
+
+install(FILES udev/60-odin4.rules
+    DESTINATION "${ODIN4_UDEV_RULES_DIR}"
+)
+
+install(FILES README.md LICENSE NOTICE
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+)
+
+install(FILES docs/LIBRARY_DOCUMENTATION.md docs/THOR_PROTOCOL.md
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+)
