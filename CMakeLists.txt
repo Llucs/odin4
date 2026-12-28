@@ -101,7 +101,10 @@ foreach(target odin4_static odin4_shared)
         # not link. pkg_search_module does not create an imported target on every CMake version
         # this project supports, so the variables stay.
         target_include_directories(${target} PRIVATE ${CRYPTOPP_INCLUDE_DIRS})
-        target_link_directories(${target} PRIVATE ${CRYPTOPP_LIBRARY_DIRS})
+        # PUBLIC, because a static library propagates its link libraries to whoever links
+        # it but not a PRIVATE link directory, so the CLI and the GUI would lose the -L
+        # path when Crypto++ lives outside the default linker directories.
+        target_link_directories(${target} PUBLIC ${CRYPTOPP_LIBRARY_DIRS})
         target_link_libraries(${target} PRIVATE ${CRYPTOPP_LIBRARIES})
     endif()
     target_link_libraries(${target} PRIVATE ${LIBUSB_LIBRARIES} lz4_lib)
