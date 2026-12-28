@@ -100,7 +100,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, std::size_t size) {
     walk_archive(bytes, size);
     if (size >= 32) {
         const tar_md5::TrailerPos trailer = tar_md5::locate_trailer(bytes, size, 0);
-        (void) trailer;
+        // Volatile sink, same reason as fuzz_thor: a discarded result lets
+        // the optimizer delete the trailer scan.
+        static volatile int64_t sink = 0;
+        sink = sink ^ trailer.md5_pos ^ trailer.trailer_start;
     }
     return 0;
 }

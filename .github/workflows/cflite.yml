@@ -19,6 +19,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
     concurrency:
       group: ${{ github.workflow }}-pr-${{ matrix.sanitizer }}-${{ github.ref }}
       cancel-in-progress: true
@@ -65,16 +69,24 @@ jobs:
           sanitizer: ${{ matrix.sanitizer }}
           upload-build: true
 
+  # AddressSanitizer only: corpus artifacts are named per target, not per
+  # sanitizer, so two batch jobs would race to publish the same artifact
+  # and one corpus would be lost. UBSan still runs on PRs and in the
+  # continuous build.
   batch-fuzzing:
     if: github.event_name == 'schedule' && github.event.schedule == '0 0/6 * * *'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
     strategy:
       fail-fast: false
       matrix:
-        sanitizer: [ address, undefined ]
+        sanitizer: [ address ]
     steps:
       - name: Build Fuzzers (${{ matrix.sanitizer }})
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
@@ -101,6 +113,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+      # Without a storage-repo, ClusterFuzzLite carries corpus/builds
+      # between runs as Actions artifacts; consumers need read access or
+      # they silently run without the inherited corpus.
+      actions: read
     steps:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
@@ -118,6 +134,9 @@ jobs:
   coverage:
     if: github.event_name == 'schedule' && github.event.schedule == '30 3 * * *'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Build Fuzzers
         uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1
