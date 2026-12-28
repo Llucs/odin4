@@ -62,6 +62,12 @@ set_target_properties(odin4_static PROPERTIES OUTPUT_NAME "odin4")
 target_include_directories(odin4_static PUBLIC $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>)
 target_include_directories(odin4_static PRIVATE ${CMAKE_SOURCE_DIR}/src ${LIBUSB_INCLUDE_DIRS})
 
+# Consumers may link libodin4.a into their own shared library, which needs position
+# independent objects. Off by default: Debian policy asks for a non-PIC static archive,
+# Fedora's guidance asks for PIC, so the packager chooses.
+option(ODIN4_STATIC_PIC "Build libodin4.a with position-independent code" OFF)
+set_target_properties(odin4_static PROPERTIES POSITION_INDEPENDENT_CODE ${ODIN4_STATIC_PIC})
+
 add_library(odin4_shared SHARED ${ODIN4_CORE_SOURCES})
 set_target_properties(odin4_shared PROPERTIES 
     OUTPUT_NAME "odin4" 
