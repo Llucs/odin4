@@ -6,7 +6,6 @@
 #include "core/odin_types.h"
 #include "usb/usb_device.h"
 
-auto sanitize_filename(const std::string& filename) -> std::string;
 auto check_md5_signature(const std::string& file_path) -> bool;
 
 auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path) -> bool;
