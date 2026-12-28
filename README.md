@@ -86,7 +86,7 @@ sudo dnf install -y cmake ninja-build pkg-config gcc-c++ git libstdc++-static \
   libusb1-devel cryptopp-devel cryptopp-static qt6-qtbase-devel
 ```
 
-Ubuntu 22.04 and Debian 12 ship GCC 11 and 12, which are too old. Use a release that ships GCC 13 or newer (Ubuntu 24.04, Debian 13), or install one: on Ubuntu `sudo add-apt-repository ppa:ubuntu-toolchain-r/test` and `sudo apt install gcc-13 g++-13`, then pass `-DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13` to the configure step.
+Ubuntu 22.04 and Debian 12 ship GCC 11 and 12, which are too old. Use a release that ships GCC 13 or newer (Ubuntu 24.04, Debian 13), or install one: on Ubuntu `sudo apt install software-properties-common`, `sudo add-apt-repository ppa:ubuntu-toolchain-r/test` and `sudo apt install gcc-13 g++-13`, then pass `-DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13` to the configure step.
 
 On RHEL 9 the system compiler is GCC 11, which is too old: install
 `gcc-toolset-13` (or newer) and point the build at it with
