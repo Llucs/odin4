@@ -206,7 +206,8 @@ auto check_md5_signature(const std::string& file_path) -> bool {
     return vr == ExitCode::Success;
 }
 
-auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path) -> bool {
+auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path,
+                            uint64_t* decompressed_size) -> bool {
     const std::streampos entry_start = file.tellg();
     if (entry_start < 0) {
         log_error("Unexpected end of file during LZ4 decompression.");
@@ -389,6 +390,7 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
 
     size_t src_offset = 0;
     size_t src_size = 0;
+    bool frame_ended = false;
 
     while (remaining_compressed > 0 || src_size > 0) {
         if (src_size == 0 && remaining_compressed > 0) {
@@ -453,9 +455,21 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
 
             src_offset += src_consumed;
             src_size -= src_consumed;
-            if (err == 0) break;
+            if (err == 0) {
+                frame_ended = true;
+                break;
+            }
         }
-        if (err == 0) break;
+        if (frame_ended) break;
+    }
+
+    if (!frame_ended) {
+        log_error("LZ4 frame is incomplete (missing end marker or checksum)");
+        return false;
+    }
+    if (src_size > 0 || remaining_compressed > 0) {
+        log_error("Trailing bytes after LZ4 frame");
+        return false;
     }
 
     out.close();
@@ -469,6 +483,9 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
         return false;
     }
 
+    if (decompressed_size != nullptr) {
+        *decompressed_size = total_uncompressed;
+    }
     log_verbose(std::format("LZ4 decompressed {} -> {} bytes", compressed_size, total_uncompressed));
     return true;
 }
@@ -522,6 +539,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
     std::unordered_set<uint32_t>& used_partition_ids =
         shared_partition_ids != nullptr ? *shared_partition_ids : local_partition_ids;
     size_t flashable_entries = 0;
+    bool saw_end_marker = false;
 
     std::string pending_gnu_long_name;
     PaxPending pax_pending;
@@ -551,6 +569,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 log_error(std::format("Truncated TAR archive (partial block at end): {}", tar_path));
                 return ExitCode::Firmware;
             }
+            saw_end_marker = true;
             break;
         }
 
@@ -578,6 +597,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 }
                 remaining -= want;
             }
+            saw_end_marker = true;
             break;
         }
 
@@ -738,6 +758,10 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                       std::to_string(pit_entry->identifier));
             return ExitCode::Pit;
         }
+        if (data_size == 0) {
+            log_error("Archive entry is empty: " + filename);
+            return ExitCode::Firmware;
+        }
         ++flashable_entries;
 
         std::string part_upper = partition_name;
@@ -769,8 +793,13 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                     // Validation pass: actually decompress (to /dev/null) so a
                     // corrupt LZ4 frame is caught before anything is flashed,
                     // not halfway through writing the partition.
-                    if (!decompress_lz4_to_file(file, data_size, "/dev/null")) {
+                    uint64_t decompressed_size = 0;
+                    if (!decompress_lz4_to_file(file, data_size, "/dev/null", &decompressed_size)) {
                         log_error("LZ4 integrity check failed: " + filename);
+                        return ExitCode::Firmware;
+                    }
+                    if (decompressed_size == 0) {
+                        log_error("LZ4 entry decompresses to zero bytes: " + filename);
                         return ExitCode::Firmware;
                     }
                 }
@@ -836,6 +865,12 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
         }
     }
 
+    if (!saw_end_marker) {
+        // EOF exactly at an entry boundary, with no end-of-archive marker:
+        // indistinguishable from an archive truncated right there.
+        log_error(std::format("Truncated TAR archive (no end-of-archive marker): {}", tar_path));
+        return ExitCode::Firmware;
+    }
     if (flashable_entries == 0) {
         log_error(std::format("Archive contains no flashable partition entries: {}", tar_path));
         return ExitCode::Firmware;

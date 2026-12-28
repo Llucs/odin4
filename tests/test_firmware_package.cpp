@@ -153,6 +153,30 @@ void test_FirmwarePackage_CorruptLz4RejectedInValidation() {
     EXPECT_TRUE(validate(tar) != ExitCode::Success);
 }
 
+void test_FirmwarePackage_TruncatedAtEntryBoundaryRejected() {
+    // Complete first entry, then EOF with no end-of-archive marker.
+    EXPECT_TRUE(validate(tar_entry("boot.img", "BOOTDATA")) != ExitCode::Success);
+}
+
+void test_FirmwarePackage_EmptyRawImageRejected() {
+    EXPECT_TRUE(validate(tar_entry("boot.img", "") + tar_end()) != ExitCode::Success);
+}
+
+void test_FirmwarePackage_EmptyLz4ImageRejected() {
+    EXPECT_TRUE(validate(tar_entry("boot.img.lz4", lz4_frame("")) + tar_end()) != ExitCode::Success);
+}
+
+void test_FirmwarePackage_Lz4TrailingBytesRejected() {
+    const std::string tar = tar_entry("boot.img.lz4", lz4_frame(std::string(4096, 'B')) + "GARBAGE") + tar_end();
+    EXPECT_TRUE(validate(tar) != ExitCode::Success);
+}
+
+void test_FirmwarePackage_Lz4MissingEndMarkerRejected() {
+    std::string frame = lz4_frame(std::string(4096, 'B'));
+    frame.resize(frame.size() - 4);
+    EXPECT_TRUE(validate(tar_entry("boot.img.lz4", frame) + tar_end()) != ExitCode::Success);
+}
+
 REGISTER_TEST(FirmwarePackage, ValidArchivePasses);
 REGISTER_TEST(FirmwarePackage, TruncatedArchiveRejected);
 REGISTER_TEST(FirmwarePackage, DataAfterEndMarkerRejected);
@@ -161,3 +185,8 @@ REGISTER_TEST(FirmwarePackage, DuplicateAcrossArchivesRejected);
 REGISTER_TEST(FirmwarePackage, NoFlashableEntriesRejected);
 REGISTER_TEST(FirmwarePackage, ValidLz4Passes);
 REGISTER_TEST(FirmwarePackage, CorruptLz4RejectedInValidation);
+REGISTER_TEST(FirmwarePackage, TruncatedAtEntryBoundaryRejected);
+REGISTER_TEST(FirmwarePackage, EmptyRawImageRejected);
+REGISTER_TEST(FirmwarePackage, EmptyLz4ImageRejected);
+REGISTER_TEST(FirmwarePackage, Lz4TrailingBytesRejected);
+REGISTER_TEST(FirmwarePackage, Lz4MissingEndMarkerRejected);

@@ -9,7 +9,8 @@
 
 auto check_md5_signature(const std::string& file_path) -> bool;
 
-auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path) -> bool;
+auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path,
+                            uint64_t* decompressed_size = nullptr) -> bool;
 
 // With do_flash=false this is a pure validation pass: MD5, TAR structure
 // (including a proper end-of-archive), PIT match for every entry and LZ4
