@@ -21,6 +21,9 @@
 #include "test_framework.h"
 #include "../src/firmware/firmware_package.h"
 #include "lz4frame.h"
+#include "lz4.h"
+#include "xxhash.h"
+#include <cstdlib>
 
 #include <algorithm>
 #include <array>
@@ -91,6 +94,59 @@ auto write_temp(const std::string& bytes, const std::string& suffix = ".tar") ->
     return path.string();
 }
 
+auto validate_file_only(const std::string& bytes) -> ExitCode {
+    const std::string path = write_temp(bytes);
+    UsbDevice usb;
+    const PitTable table = make_table();
+    const ExitCode rc = process_tar_file(path, usb, table, false, false, false, false, nullptr,
+                                         TarValidation::FileOnly);
+    std::filesystem::remove(path);
+    return rc;
+}
+
+// Builds an LZ4 frame by hand with a short block in the middle. A whole-frame decode accepts it; the
+// per-block check must not, because the compressed path would derive wrong per-block sizes from it.
+auto short_middle_block_frame() -> std::string {
+    // 1 MiB, 512 KiB, 1 MiB, 512 KiB: every block fits the frame's block size and the total equals
+    // the content size, so a whole-frame decode accepts it. The block layout still does not match what
+    // the compressed path derives per block (three full blocks), which is the case that matters.
+    const std::string chunks[4] = {std::string(1024 * 1024, 'A'), std::string(512 * 1024, 'B'),
+                                   std::string(1024 * 1024, 'C'), std::string(512 * 1024, 'D')};
+    const uint64_t content_size = 3 * 1024 * 1024;
+
+    std::string frame;
+    frame.push_back(0x04);
+    frame.push_back(0x22);
+    frame.push_back(0x4D);
+    frame.push_back(0x18);
+    const char flg = static_cast<char>(0x40 | 0x20 | 0x08); // version 1, independent blocks, content size
+    const char bd = 0x60;                                    // 1 MiB blocks
+    frame.push_back(flg);
+    frame.push_back(bd);
+    unsigned char descriptor[10];
+    descriptor[0] = static_cast<unsigned char>(flg);
+    descriptor[1] = static_cast<unsigned char>(bd);
+    for (int i = 0; i < 8; ++i) {
+        const auto byte = static_cast<unsigned char>((content_size >> (8 * i)) & 0xFF);
+        descriptor[2 + i] = byte;
+        frame.push_back(static_cast<char>(byte));
+    }
+    frame.push_back(static_cast<char>((XXH32(descriptor, sizeof(descriptor), 0) >> 8) & 0xFF));
+
+    for (const std::string& chunk : chunks) {
+        std::string compressed;
+        compressed.resize(LZ4_compressBound(static_cast<int>(chunk.size())));
+        const int written = LZ4_compress_default(chunk.data(), compressed.data(), static_cast<int>(chunk.size()),
+                                                 static_cast<int>(compressed.size()));
+        compressed.resize(static_cast<std::size_t>(written));
+        const uint32_t prefix = static_cast<uint32_t>(compressed.size());
+        for (int i = 0; i < 4; ++i) frame.push_back(static_cast<char>((prefix >> (8 * i)) & 0xFF));
+        frame += compressed;
+    }
+    frame.append(4, '\0');
+    return frame;
+}
+
 auto validate(const std::string& bytes, std::unordered_set<uint32_t>* shared = nullptr) -> ExitCode {
     const std::string path = write_temp(bytes);
     UsbDevice usb;
@@ -98,6 +154,15 @@ auto validate(const std::string& bytes, std::unordered_set<uint32_t>* shared = n
     const ExitCode rc = process_tar_file(path, usb, table, false, false, false, false, shared);
     std::filesystem::remove(path);
     return rc;
+}
+
+auto lz4_frame_checksummed(const std::string& payload) -> std::string {
+    LZ4F_preferences_t prefs{};
+    prefs.frameInfo.contentChecksumFlag = LZ4F_contentChecksumEnabled;
+    prefs.frameInfo.contentSize = payload.size();
+    std::vector<char> dst(LZ4F_compressFrameBound(payload.size(), &prefs));
+    const size_t written = LZ4F_compressFrame(dst.data(), dst.size(), payload.data(), payload.size(), &prefs);
+    return {dst.data(), written};
 }
 
 auto lz4_frame(const std::string& payload) -> std::string {
@@ -237,3 +302,41 @@ REGISTER_TEST(FirmwarePackage, Lz4MissingEndMarkerRejected);
 REGISTER_TEST(FirmwarePackage, TarMd5ValidPasses);
 REGISTER_TEST(FirmwarePackage, TarMd5MismatchRejected);
 REGISTER_TEST(FirmwarePackage, FileOnlySkipsPitMatch);
+
+void test_FirmwarePackage_FileOnlyAcceptsValidFrameWithShortBlock() {
+    // The pass odin4.cpp actually runs before the handshake is FileOnly. A frame with a short block in
+    // the middle is valid and decodes fine, so it must pass; the compressed path refuses it later and
+    // the uncompressed path writes it.
+    const std::string tar = tar_entry("boot.img.lz4", short_middle_block_frame()) + tar_end();
+    EXPECT_TRUE(validate_file_only(tar) == ExitCode::Success);
+}
+REGISTER_TEST(FirmwarePackage, FileOnlyAcceptsValidFrameWithShortBlock);
+
+void test_FirmwarePackage_FileOnlyRejectsBadFrameChecksums() {
+    // Header checksum and content checksum are what tell a damaged frame from a valid one now that a
+    // valid frame is no longer rejected for its block layout.
+    // lz4_frame() writes no content size, so its descriptor is FLG + BD and the header checksum is
+    // the last of the seven header bytes.
+    std::string bad_header = lz4_frame(std::string(4096, 'B'));
+    bad_header[6] = static_cast<char>(bad_header[6] ^ 0x5A);
+    EXPECT_TRUE(validate_file_only(tar_entry("boot.img.lz4", bad_header) + tar_end()) == ExitCode::Firmware);
+
+    std::string bad_content = lz4_frame_checksummed(std::string(4096, 'B'));
+    bad_content.back() = static_cast<char>(bad_content.back() ^ 0xFF);
+    EXPECT_TRUE(validate_file_only(tar_entry("boot.img.lz4", bad_content) + tar_end()) == ExitCode::Firmware);
+}
+REGISTER_TEST(FirmwarePackage, FileOnlyRejectsBadFrameChecksums);
+
+void test_FirmwarePackage_TempSpaceNeedsRoomToSpare() {
+    // The fallback writes a whole decompressed image into the temporary directory, so "it fits
+    // exactly" is not enough: the check keeps a margin. Exercised directly because a full filesystem
+    // cannot be produced as an unprivileged user, and because the C++ runtime caches the temporary
+    // directory path for the life of the process, so a test cannot point TMPDIR somewhere else.
+    const uint64_t needed = 100ull * 1024 * 1024;
+    const uint64_t margin = 64ull * 1024 * 1024;
+    EXPECT_FALSE(temp_space_is_enough(needed, needed));
+    EXPECT_FALSE(temp_space_is_enough(needed + margin, needed));
+    EXPECT_TRUE(temp_space_is_enough(needed + margin + 1, needed));
+    EXPECT_TRUE(temp_space_is_enough(needed + margin + 1024, needed));
+}
+REGISTER_TEST(FirmwarePackage, TempSpaceNeedsRoomToSpare);

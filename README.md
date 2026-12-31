@@ -42,8 +42,10 @@ PIT (Partition Information Table) and checks every archive entry against it.
   the run unless `--allow-unknown` skips them with a warning
 - Handles raw and LZ4-compressed partition images, including entries of
   8 GiB and larger
-- Decompresses LZ4 entries in a temporary file and streams the result to the device;
-  compressed transfer is disabled until the sequence builder is block-aligned (#311)
+- Compressed transfer is experimental and off by default (`ODIN4_COMPRESSED=1` enables
+  it, block-aligned as of #311); otherwise LZ4 images are decompressed to `TMPDIR`
+  before being sent, and the free space there is checked during validation, before
+  anything is flashed
 - Validates every archive end to end (MD5, TAR structure, PIT match, LZ4
   integrity) before the first byte is written; `--check-only` runs that
   same validation and writes nothing

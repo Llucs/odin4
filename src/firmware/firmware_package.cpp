@@ -15,6 +15,7 @@
  */
 
 #include "firmware/firmware_package.h"
+#include "usb/lz4_sequences.h"
 #include "firmware/tar_parse.h"
 #include "firmware/tar_md5_trailer.h"
 #include "firmware/name_utils.h"
@@ -204,6 +205,24 @@ auto check_md5_signature(const std::string& file_path) -> bool {
     }
     const ExitCode vr = verify_tar_md5(file_path, info);
     return vr == ExitCode::Success;
+}
+
+// The uncompressed fallback decompresses a whole entry into the temporary directory before flashing
+// it. Checking the space here, in the validation pass that runs before the device is opened, turns a
+// full /tmp into a clear error instead of a failure halfway through a run that already wrote earlier
+// partitions.
+auto temp_space_is_enough(uint64_t available, uint64_t needed) -> bool {
+    constexpr uint64_t kMargin = 64ULL * 1024ULL * 1024ULL;
+    return available > needed + kMargin;
+}
+
+static auto has_temp_space_for(uint64_t bytes) -> bool {
+    std::error_code ec;
+    const std::filesystem::path temp_dir = std::filesystem::temp_directory_path(ec);
+    if (ec) return false;
+    const std::filesystem::space_info space = std::filesystem::space(temp_dir, ec);
+    if (ec) return false;
+    return temp_space_is_enough(space.available, bytes);
 }
 
 auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path,
@@ -490,6 +509,40 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
     return true;
 }
 
+// Every check an LZ4 entry must pass before the device is touched. The stream must be at the start
+// of the entry; the caller seeks past it afterwards.
+static auto validate_lz4_entry(std::ifstream& file, uint64_t data_size, const std::string& filename) -> ExitCode {
+    uint64_t decompressed_size = 0;
+    // Validation pass: check the LZ4 frame before anything is flashed, not halfway
+    // through writing the partition. Frames the compressed path can use are checked
+    // block by block, so a short block in the middle is caught here; the others are
+    // decompressed whole to /dev/null.
+    const auto block_check = odin4::lz4::check_blocks(file, data_size, &decompressed_size);
+    if (block_check == odin4::lz4::BlockCheck::Failed) {
+        log_error("LZ4 frame check failed (a block does not decode, the frame checksums disagree, "
+                  "or the blocks do not add up to the content size): " + filename);
+        return ExitCode::Firmware;
+    }
+    if (block_check == odin4::lz4::BlockCheck::NotApplicable &&
+        !decompress_lz4_to_file(file, data_size, "/dev/null", &decompressed_size)) {
+        log_error("LZ4 integrity check failed: " + filename);
+        return ExitCode::Firmware;
+    }
+    if (decompressed_size == 0) {
+        log_error("LZ4 entry decompresses to zero bytes: " + filename);
+        return ExitCode::Firmware;
+    }
+    if (!has_temp_space_for(decompressed_size)) {
+        std::error_code space_ec;
+        log_error("Not enough free space in " +
+                  std::filesystem::temp_directory_path(space_ec).string() + " for " + filename +
+                  " (" + std::to_string(decompressed_size) +
+                  " bytes decompressed); point TMPDIR at a filesystem with more room");
+        return ExitCode::Firmware;
+    }
+    return ExitCode::Success;
+}
+
 auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const PitTable& pit_table, bool do_flash,
                       bool allow_unknown, bool efs_clear, bool boot_update,
                       std::unordered_set<uint32_t>* shared_partition_ids, TarValidation validation) -> ExitCode {
@@ -749,14 +802,9 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 return ExitCode::Firmware;
             }
             if (ends_with_case_insensitive(to_lower_copy(basename), ".lz4")) {
-                uint64_t decompressed_size = 0;
-                if (!decompress_lz4_to_file(file, data_size, "/dev/null", &decompressed_size)) {
-                    log_error("LZ4 integrity check failed: " + filename);
-                    return ExitCode::Firmware;
-                }
-                if (decompressed_size == 0) {
-                    log_error("LZ4 entry decompresses to zero bytes: " + filename);
-                    return ExitCode::Firmware;
+                const ExitCode lz4_rc = validate_lz4_entry(file, data_size, filename);
+                if (lz4_rc != ExitCode::Success) {
+                    return lz4_rc;
                 }
                 file.clear();
                 file.seekg(static_cast<std::streamoff>(data_start + data_size));
@@ -841,17 +889,9 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
             }
             if (!compressed_ok) {
                 if (!do_flash && validation != TarValidation::PitOnly) {
-                    // Validation pass: actually decompress (to /dev/null) so a
-                    // corrupt LZ4 frame is caught before anything is flashed,
-                    // not halfway through writing the partition.
-                    uint64_t decompressed_size = 0;
-                    if (!decompress_lz4_to_file(file, data_size, "/dev/null", &decompressed_size)) {
-                        log_error("LZ4 integrity check failed: " + filename);
-                        return ExitCode::Firmware;
-                    }
-                    if (decompressed_size == 0) {
-                        log_error("LZ4 entry decompresses to zero bytes: " + filename);
-                        return ExitCode::Firmware;
+                    const ExitCode lz4_rc = validate_lz4_entry(file, data_size, filename);
+                    if (lz4_rc != ExitCode::Success) {
+                        return lz4_rc;
                     }
                 }
                 if (do_flash) {

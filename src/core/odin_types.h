@@ -21,7 +21,9 @@
 #include <vector>
 #include <cstdint>
 
-// Exit codes are part of the CLI contract.
+// Internal exit codes. The CLI and the public API report OdinExitCode from odin4.h instead
+// (0 success, 1 usage, 2 USB, 3 protocol, 4 PIT, 5 firmware, 99 unknown); to_public_exit_code()
+// maps one to the other, so the numbers here are not the ones a caller sees.
 // 0: success
 // 2: argument/usage error
 // 3: USB/device error

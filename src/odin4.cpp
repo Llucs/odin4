@@ -32,7 +32,7 @@
 // Version number only. The short git SHA of the commit being built is supplied by CMake as the
 // ODIN4_GIT_SHA compile definition, so a git checkout reports "<version>-<sha>" and a source
 // tarball reports "<version>". Keep the composition in sync with cmake/odin4_version.cmake.
-#define ODIN4_VERSION "7.8.5"
+#define ODIN4_VERSION "7.9.0"
 
 #if defined(ODIN4_GIT_SHA)
 #define ODIN4_VERSION_STRING ODIN4_VERSION "-" ODIN4_GIT_SHA
@@ -95,13 +95,13 @@ static auto has_any_firmware_files(const OdinConfig& cfg) -> bool {
 
 static auto verify_firmware_compatibility(const OdinConfig& cfg, const std::string& device_type) -> bool {
     if (device_type.empty()) {
-        log_verbose("Device type is empty; skipping filename compatibility checks.");
+        log_warn("Device model not verified; make sure this firmware is for this device.");
         return true;
     }
     // The bootloader reports a numeric code, not a model name, so there is nothing to compare
     // against firmware file names unless the value actually looks like a model string.
     if (std::ranges::none_of(device_type, [](unsigned char c) { return std::isalpha(c) != 0; })) {
-        log_verbose("Device type is numeric; skipping filename compatibility checks.");
+        log_warn("Device model not verified; make sure this firmware is for this device.");
         return true;
     }
 
