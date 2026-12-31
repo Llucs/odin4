@@ -313,7 +313,15 @@ auto UsbDevice::odin_begin_session() -> bool {
     InitTargetInfo info;
     std::memcpy(&info.ack_word, rsp.data() + 4, sizeof(info.ack_word));
     info.ack_word = le32toh(info.ack_word);
-    odin_supports_compressed = info.supports_compressed_download();
+    // Compressed transfer is disabled until the sequence builder is fixed: sequences are cut every
+    // 30 MiB of compressed data without regard for LZ4 block boundaries, so a block can straddle two
+    // sequences and the per-sequence decompressed size only counts whole blocks (issue #311).
+    // The bootloader's capability is still decoded below so the flag can be re-enabled in one place.
+    odin_supports_compressed = false;
+    if (info.supports_compressed_download()) {
+        log_verbose("Bootloader advertises compressed transfer; disabled until sequences are "
+                    "block-aligned (issue #311).");
+    }
 
     const int version = static_cast<int>(info.protocol());
 
