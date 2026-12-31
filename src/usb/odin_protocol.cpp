@@ -7,81 +7,19 @@
 #include <algorithm>
 #include <unordered_set>
 #include <limits>
+#include <cstdlib>
+#include <string_view>
 #include <format>
 #include <libusb.h>
 #include "core/odin_types.h"
 #include "protocol/pit_parse.h"
 #include "protocol/thor_protocol.h"
+#include "usb/lz4_sequences.h"
 #include "core/logger.h"
 
 #include <lz4frame.h>
 
 namespace {
-
-constexpr std::array<unsigned char, 4> kLz4Magic{{0x04, 0x22, 0x4D, 0x18}};
-
-struct Lz4FrameInfo {
-    uint64_t content_size = 0;
-    bool valid = false;
-};
-
-auto read_exact_from_stream(std::istream& s, void* buf, size_t len) -> bool {
-    s.read(static_cast<char*>(buf), static_cast<std::streamsize>(len));
-    return static_cast<size_t>(s.gcount()) == len;
-}
-
-auto parse_lz4_frame_header(std::istream& stream) -> Lz4FrameInfo {
-    Lz4FrameInfo info;
-
-    std::array<unsigned char, 4> magic{};
-    if (!read_exact_from_stream(stream, magic.data(), magic.size()))
-        return info;
-    if (magic != kLz4Magic)
-        return info;
-
-    unsigned char flg_bd[2]{};
-    if (!read_exact_from_stream(stream, flg_bd, 2))
-        return info;
-
-    unsigned char flg = flg_bd[0];
-    unsigned char bd = flg_bd[1];
-
-    unsigned char version = (flg >> 6) & 0x03;
-    if (version != 1) return info;
-
-    bool block_independence = (flg & 0x20) != 0;
-    bool block_checksum = (flg & 0x10) != 0;
-    bool has_content_size = (flg & 0x08) != 0;
-    bool has_dict_id = (flg & 0x01) != 0;
-
-    if (!block_independence) return info;
-    if (block_checksum) return info;
-    if (has_dict_id) return info;
-    if (!has_content_size) return info;
-
-    unsigned char bd_val = (bd >> 4) & 0x07;
-    static constexpr size_t block_sizes[] = {0, 0, 0, 0, 65536, 262144, 1048576, 4194304};
-    size_t max_block_size = (bd_val < 8) ? block_sizes[bd_val] : 0;
-    if (max_block_size == 0) return info;
-    if (max_block_size > 1048576) return info;
-
-    unsigned char content_size_bytes[8]{};
-    if (!read_exact_from_stream(stream, content_size_bytes, 8))
-        return info;
-
-    uint64_t cs = 0;
-    std::memcpy(&cs, content_size_bytes, 8);
-    info.content_size = cs;
-    // Note: the content size is the total decompressed size of the frame (e.g. several GiB for
-    // super.img.lz4); it is not bounded by the block size.
-
-    unsigned char hc{};
-    if (!read_exact_from_stream(stream, &hc, 1))
-        return info;
-
-    info.valid = true;
-    return info;
-}
 
 // Builds the 32-byte argument block of the end-of-sequence request (0x66/3 and 0x66/7). Layout is
 // byte-for-byte what Heimdall packs in EndPhoneFileTransferPacket / EndModemFileTransferPacket:
@@ -313,14 +251,14 @@ auto UsbDevice::odin_begin_session() -> bool {
     InitTargetInfo info;
     std::memcpy(&info.ack_word, rsp.data() + 4, sizeof(info.ack_word));
     info.ack_word = le32toh(info.ack_word);
-    // Compressed transfer is disabled until the sequence builder is fixed: sequences are cut every
-    // 30 MiB of compressed data without regard for LZ4 block boundaries, so a block can straddle two
-    // sequences and the per-sequence decompressed size only counts whole blocks (issue #311).
-    // The bootloader's capability is still decoded below so the flag can be re-enabled in one place.
-    odin_supports_compressed = false;
-    if (info.supports_compressed_download()) {
-        log_verbose("Bootloader advertises compressed transfer; disabled until sequences are "
-                    "block-aligned (issue #311).");
+    // Compressed transfer is opt-in: the block-aligned sequence builder still needs a run on a real
+    // device before it becomes the default, so the bootloader's capability alone is not enough.
+    // ODIN4_COMPRESSED=1 enables it for that validation (issue #311).
+    const char* compressed_opt_in = std::getenv("ODIN4_COMPRESSED");
+    odin_supports_compressed = info.supports_compressed_download() && compressed_opt_in != nullptr &&
+                               std::string_view(compressed_opt_in) == "1";
+    if (odin_supports_compressed) {
+        log_warn("Experimental compressed transfer enabled (ODIN4_COMPRESSED=1).");
     }
 
     const int version = static_cast<int>(info.protocol());
@@ -409,10 +347,12 @@ auto UsbDevice::odin_request_sequence_flash(uint32_t aligned_size) -> bool {
     return odin_fail_check(rsp, "RequestSequenceFlash", 0x66);
 }
 
-auto UsbDevice::odin_request_sequence_flash_compressed(uint32_t compressed_size) -> bool {
+auto UsbDevice::odin_request_sequence_flash_compressed(uint32_t compressed_size, uint32_t decompressed_size) -> bool {
     std::vector<unsigned char> rsp;
-    uint32_t le_sz = h_to_le32(compressed_size);
-    if (!odin_command(0x66, 0x06, &le_sz, sizeof(le_sz), rsp, USB_TIMEOUT_CONTROL)) return false;
+    // The compressed start request carries both sizes: how many bytes of the stream follow and how
+    // many bytes they decompress to.
+    const std::array<uint32_t, 2> sizes{{h_to_le32(compressed_size), h_to_le32(decompressed_size)}};
+    if (!odin_command(0x66, 0x06, sizes.data(), sizeof(sizes), rsp, USB_TIMEOUT_CONTROL)) return false;
     return odin_fail_check(rsp, "RequestSequenceFlashCompressed", 0x66);
 }
 
@@ -627,216 +567,91 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
     return true;
 }
 
-auto UsbDevice::build_lz4_decompressed_index(std::istream& stream, uint64_t compressed_size,
-                                              std::vector<std::pair<uint64_t,uint64_t>>& index) -> bool {
-    std::streampos saved = stream.tellg();
-    if (saved < 0) return false;
-
-    index.clear();
-    index.reserve(static_cast<size_t>(compressed_size / 65536) + 2);
-    index.emplace_back(0, 0);
-
-    LZ4F_dctx* dctx = nullptr;
-    LZ4F_errorCode_t err = LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION);
-    if (LZ4F_isError(err)) return false;
-
-    size_t in_buf_size = 1048576;
-    std::vector<unsigned char> in_buf(in_buf_size);
-    std::vector<unsigned char> out_buf(4194304);
-
-    uint64_t compressed_consumed = 0;
-    uint64_t decompressed_produced = 0;
-    size_t src_offset = 0;
-    size_t src_size = 0;
-    bool done = false;
-
-    while (!done && (compressed_consumed < compressed_size || src_size > 0)) {
-        if (src_size == 0 && compressed_consumed < compressed_size) {
-            size_t to_read = in_buf_size;
-            if (to_read > compressed_size - compressed_consumed)
-                to_read = static_cast<size_t>(compressed_size - compressed_consumed);
-            stream.read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(to_read));
-            src_size = static_cast<size_t>(stream.gcount());
-            if (src_size == 0) break;
-            compressed_consumed += src_size;
-            src_offset = 0;
-        }
-
-        while (src_size > 0 && !done) {
-            size_t dst_size = out_buf.size();
-            size_t src_consumed = src_size;
-
-            err = LZ4F_decompress(dctx, out_buf.data(), &dst_size, in_buf.data() + src_offset, &src_consumed, nullptr);
-            if (LZ4F_isError(err)) { LZ4F_freeDecompressionContext(dctx); stream.clear(); stream.seekg(saved); return false; }
-
-            if (dst_size > 0) {
-                decompressed_produced += dst_size;
-                // Position = bytes LZ4F has actually consumed, not bytes read into in_buf (up to 1 MiB ahead).
-                const uint64_t consumed_pos = compressed_consumed - (src_size - src_consumed);
-                index.emplace_back(consumed_pos, decompressed_produced);
-            }
-
-            if (src_consumed > 0) {
-                src_offset += src_consumed;
-                src_size -= src_consumed;
-            }
-
-            if (src_consumed == 0 && dst_size == 0) {
-                if (compressed_consumed >= compressed_size) { done = true; break; }
-                if (src_offset > 0) {
-                    std::memmove(in_buf.data(), in_buf.data() + src_offset, src_size);
-                    src_offset = 0;
-                }
-                size_t space = in_buf_size - src_size;
-                size_t to_read = static_cast<size_t>(std::min<uint64_t>(space, compressed_size - compressed_consumed));
-                if (to_read == 0) break;
-                stream.read(reinterpret_cast<char*>(in_buf.data() + src_size), static_cast<std::streamsize>(to_read));
-                size_t got = static_cast<size_t>(stream.gcount());
-                if (got == 0) break;
-                src_size += got;
-                compressed_consumed += got;
-            }
-
-            if (err == 0) done = true;
-        }
-    }
-
-    LZ4F_freeDecompressionContext(dctx);
-    stream.clear();
-    stream.seekg(saved);
-    return !index.empty() && done;
-}
-
-static auto find_decomp_at_comp(const std::vector<std::pair<uint64_t,uint64_t>>& index, uint64_t compressed_pos) -> uint64_t {
-    if (index.empty()) return 0;
-    auto it = std::upper_bound(index.begin(), index.end(), compressed_pos,
-                               [](uint64_t pos, const auto& entry) { return pos < entry.first; });
-    if (it == index.begin()) return index.front().second;
-    --it;
-    return it->second;
-}
-
 auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t compressed_size,
                                                     const PitEntry& pit_entry, bool large_partition,
                                                     bool efs_clear, bool boot_update, bool* device_touched) -> bool {
     if (device_touched != nullptr) *device_touched = false;
-    std::streampos saved_pos = stream.tellg();
-    if (saved_pos < 0) return false;
+    const std::streampos start = stream.tellg();
+    if (start < 0) return false;
 
-    Lz4FrameInfo lz4_info = parse_lz4_frame_header(stream);
-    if (!lz4_info.valid) {
-        log_error("LZ4 frame validation failed: frame must have content size, independent blocks, "
-                   "no block checksum, no dict ID, and max block size <= 1 MiB");
+    // Nothing up to the first 0x66/0x05 changes the session, so returning false here lets the caller
+    // fall back to the uncompressed path.
+    const uint64_t window = odin4::lz4::window_bytes(pit_entry.device_type);
+    if (window == 0) {
+        log_verbose("No compressed transfer window for this device type; using the uncompressed path.");
         return false;
     }
 
-    uint64_t total_decompressed = lz4_info.content_size;
-    if (total_decompressed == 0) {
-        log_error("LZ4 frame has zero content size");
+    // The sequence plan derives each block's decompressed size from the frame header, so the blocks
+    // have to match that shape. Checking costs one decompression, and only when the compressed path is
+    // actually taken; a frame that does not match falls back to the uncompressed path with the device
+    // still untouched.
+    if (odin4::lz4::check_blocks(stream, compressed_size, nullptr) != odin4::lz4::BlockCheck::Passed) {
+        log_verbose("LZ4 frame is not shaped for block-aligned sequences; using the uncompressed path.");
         return false;
     }
 
-    log_verbose(std::format("LZ4 frame valid: compressed {} -> decompressed {} bytes", compressed_size, total_decompressed));
+    odin4::lz4::Frame frame;
+    std::vector<odin4::lz4::Block> blocks;
+    const odin4::lz4::FrameResult read = odin4::lz4::read_frame(stream, compressed_size, frame, blocks);
+    if (read == odin4::lz4::FrameResult::Unsupported) {
+        log_verbose("LZ4 frame is not usable for compressed transfer; using the uncompressed path.");
+        return false;
+    }
+    if (read != odin4::lz4::FrameResult::Ok) {
+        log_error("LZ4 frame does not match its own block table");
+        return false;
+    }
+
+    std::vector<odin4::lz4::Sequence> sequences;
+    if (!odin4::lz4::plan_sequences(blocks, window, sequences)) {
+        log_error("Cannot split the LZ4 frame into transfer sequences of whole blocks");
+        return false;
+    }
+
+    // Whole blocks only: the bootloader decodes the stream block by block, so a sequence may not start
+    // or end in the middle of one. The decompressed size of a sequence is the sum of its blocks, which
+    // is exact, so no rounding applies.
+    (void) large_partition;
+    log_verbose(std::format("LZ4 frame valid: compressed {} -> decompressed {} bytes, {} blocks, "
+                             "{} sequences of at most {} decompressed bytes",
+                             compressed_size, frame.content_size, blocks.size(), sequences.size(), window));
 
     stream.clear();
-    stream.seekg(saved_pos);
+    stream.seekg(start + static_cast<std::streamoff>(frame.header_bytes));
     if (!stream) return false;
 
-    std::vector<std::pair<uint64_t,uint64_t>> decomp_index;
-    if (!build_lz4_decompressed_index(stream, compressed_size, decomp_index)) {
-        log_error("Failed to build LZ4 decompressed index");
-        return false;
-    }
-    uint64_t index_total = decomp_index.empty() ? 0 : decomp_index.back().second;
-    if (index_total > 0 && index_total != total_decompressed) {
-        log_warn(std::format("LZ4 decompressed size mismatch: header says {}, scan says {}; using scan value",
-                              total_decompressed, index_total));
-        total_decompressed = index_total;
-    }
-
-    stream.clear();
-    stream.seekg(saved_pos);
-    if (!stream) return false;
-
-    const uint64_t sequence_bytes =
-        static_cast<uint64_t>(odin_flash_packet_size) * static_cast<uint64_t>(odin_flash_sequence_count);
-    if (sequence_bytes == 0) return false;
-
-    if (compressed_size == 0) {
-        log_error("Compressed image is empty (0 bytes); nothing to flash");
-        return false;
-    }
-
-    const uint64_t sequences64 = (compressed_size + sequence_bytes - 1) / sequence_bytes;
-    if (sequences64 > 0xFFFFFFFFULL) {
-        log_error("Too many compressed sequences for size: " + std::to_string(compressed_size));
-        return false;
-    }
-    const auto sequences = static_cast<uint32_t>(sequences64);
-
-    uint64_t last_seq64 = compressed_size - static_cast<uint64_t>(sequences - 1) * sequence_bytes;
-    if (last_seq64 == 0) last_seq64 = sequence_bytes;
-    if (last_seq64 > 0xFFFFFFFFULL) {
-        log_error("Compressed last sequence too large: " + std::to_string(last_seq64));
-        return false;
-    }
-
-    // Work out the decompressed size of every sequence before the device is touched, so that an
-    // inconsistent index is reported while the caller can still fall back to the uncompressed path.
-    std::vector<uint32_t> seq_decomp_sizes(sequences, 0);
-    {
-        uint64_t prev_decomp = 0;
-        for (uint32_t i = 0; i < sequences; ++i) {
-            const bool last = (i + 1 == sequences);
-            const uint64_t compressed_end = std::min<uint64_t>(static_cast<uint64_t>(i + 1) * sequence_bytes, compressed_size);
-            uint64_t decomp_end = last ? total_decompressed : find_decomp_at_comp(decomp_index, compressed_end);
-            if (decomp_end <= prev_decomp) {
-                log_error(std::format("LZ4 index gives no decompressed data for sequence {} of {}", i + 1, sequences));
-                return false;
-            }
-            uint64_t this_seq_decomp = decomp_end - prev_decomp;
-            prev_decomp = decomp_end;
-
-            if (large_partition) {
-                const uint64_t rem = this_seq_decomp % 512;
-                if (rem != 0) this_seq_decomp += 512 - rem;
-            }
-            if (this_seq_decomp > 0xFFFFFFFFULL) {
-                log_error("Decompressed sequence size does not fit in 32 bits");
-                return false;
-            }
-            seq_decomp_sizes[i] = static_cast<uint32_t>(this_seq_decomp);
-        }
-    }
-
-    // Ask the bootloader to switch to compressed mode. A clean rejection (a reply arrived and it was an
-    // error) leaves the session in sync, so the caller may fall back to the uncompressed path. A missing
-    // or garbled reply does not, so it counts as "device touched".
-    {
-        std::vector<unsigned char> rsp;
-        if (!odin_command(0x66, 0x05, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) {
-            if (device_touched != nullptr) *device_touched = true;
-            return false;
-        }
-        if (!odin_fail_check(rsp, "RequestFileFlashCompressed", 0x66)) {
-            // A reply with an unexpected id may be stale or garbled, so the bootloader can be in compressed
-            // mode anyway. Only BOOTLOADER_FAIL and a negative ack for this request are clean rejections.
-            if (device_touched != nullptr && classify_compressed_reply(rsp, 0x66) == CompressedReplyOutcome::Garbled) {
-                *device_touched = true;
-            }
-            return false;
-        }
-        if (device_touched != nullptr) *device_touched = true;
-    }
-
-    uint64_t total_sent = 0;
     std::vector<unsigned char> buf(static_cast<size_t>(odin_flash_packet_size), 0);
+    bool first_sequence = true;
 
-    for (uint32_t i = 0; i < sequences; ++i) {
-        const bool last = (i + 1 == sequences);
-        const uint32_t seq_size = last ? static_cast<uint32_t>(last_seq64) : static_cast<uint32_t>(sequence_bytes);
+    for (size_t i = 0; i < sequences.size(); ++i) {
+        const bool last = (i + 1 == sequences.size());
+        const uint64_t seq_size = sequences[i].compressed;
+        const auto seq_decomp = static_cast<uint32_t>(sequences[i].decompressed);
 
-        if (!odin_request_sequence_flash_compressed(seq_size)) return false;
+        // The request that switches the bootloader into compressed mode is sent before every sequence,
+        // the way the reference implementation does it. A clean rejection of the first one leaves the
+        // session in sync, so the caller may fall back; after that, a failure ends the run.
+        {
+            std::vector<unsigned char> rsp;
+            if (!odin_command(0x66, 0x05, nullptr, 0, rsp, USB_TIMEOUT_CONTROL)) {
+                if (device_touched != nullptr) *device_touched = true;
+                return false;
+            }
+            if (!odin_fail_check(rsp, "RequestFileFlashCompressed", 0x66)) {
+                // A reply with an unexpected id may be stale or garbled, so the bootloader can be in
+                // compressed mode anyway. Only a clean rejection of the first request allows a fallback.
+                if (first_sequence && device_touched != nullptr &&
+                    classify_compressed_reply(rsp, 0x66) == CompressedReplyOutcome::Garbled) {
+                    *device_touched = true;
+                }
+                return false;
+            }
+            first_sequence = false;
+            if (device_touched != nullptr) *device_touched = true;
+        }
+
+        if (!odin_request_sequence_flash_compressed(static_cast<uint32_t>(seq_size), seq_decomp)) return false;
 
         uint64_t remaining = seq_size;
         uint32_t expected_index = 0;
@@ -849,12 +664,15 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
 
             if (!odin_send_file_part_and_ack(buf.data(), buf.size(), expected_index, /*zlp_before=*/expected_index > 0)) return false;
             ++expected_index;
-            total_sent += to_read;
             remaining -= to_read;
         }
 
-        if (!odin_end_sequence_flash_compressed(pit_entry, seq_decomp_sizes[i], last ? 1U : 0U, efs_clear, boot_update)) return false;
+        if (!odin_end_sequence_flash_compressed(pit_entry, seq_decomp, last ? 1U : 0U, efs_clear, boot_update)) return false;
     }
 
-    return true;
+    // Leave the stream at the end of the archive entry: the caller continues with the entry padding
+    // relative to the current position, and the LZ4 end mark is not part of what was sent.
+    stream.clear();
+    stream.seekg(start + static_cast<std::streamoff>(compressed_size));
+    return static_cast<bool>(stream);
 }

@@ -81,16 +81,12 @@ class UsbDevice {
     auto odin_end_sequence_flash(const PitEntry& pit_entry, uint32_t real_size, uint32_t is_last,
                                  bool efs_clear = false, bool boot_update = false) -> bool;
 
-    auto odin_request_sequence_flash_compressed(uint32_t compressed_size) -> bool;
+    auto odin_request_sequence_flash_compressed(uint32_t compressed_size, uint32_t decompressed_size) -> bool;
     auto odin_end_sequence_flash_compressed(const PitEntry& pit_entry, uint32_t compressed_size, uint32_t is_last,
                                             bool efs_clear = false, bool boot_update = false) -> bool;
 
     auto odin_dump_pit(std::vector<unsigned char>& pit_out) -> bool;
     auto odin_send_pit(const std::vector<unsigned char>& pit_data) -> bool;
-    auto build_lz4_decompressed_index(std::istream& stream, uint64_t compressed_size,
-                                      std::vector<std::pair<uint64_t,uint64_t>>& index) -> bool;
-    auto odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
-                      std::vector<unsigned char>& rsp, int timeout_ms, int read_attempts = USB_RETRY_COUNT) -> bool;
     // Validates an 8-byte response box: BOOTLOADER_FAIL, the echoed command id (as Heimdall's
     // ResponsePacket::Unpack does) and negative ack codes are errors. Heimdall additionally requires
     // ack == 0 for the total-size and file-part-size replies (require_zero_ack).
@@ -99,14 +95,21 @@ class UsbDevice {
     // Sends one 1024-byte request box without reading the reply.
     auto odin_send_request(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size) -> bool;
 
-    auto bulk_write_all(const void* data, size_t size, int timeout_ms, bool terminate_with_zlp = true) -> bool;
-    auto bulk_read_once(void* data, size_t size, int* actual_length, int timeout_ms,
-                        int max_attempts = USB_RETRY_COUNT, bool log_failures = true) -> bool;
     auto open_device_once(const std::string& specific_path, const UsbSelectionCriteria& criteria) -> bool;
     auto reset_and_reopen() -> bool;
     auto send_zlp(int timeout_ms) -> bool;
-    auto send_empty_transfer() -> bool;
     auto receive_empty_transfer() -> bool;
+
+  protected:
+    // Transport primitives. Virtual so a test can drive the flash loop against a fake bootloader
+    // that checks the command sequence and rebuilds the image.
+    virtual auto odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
+                              std::vector<unsigned char>& rsp, int timeout_ms,
+                              int read_attempts = USB_RETRY_COUNT) -> bool;
+    virtual auto bulk_write_all(const void* data, size_t size, int timeout_ms, bool terminate_with_zlp = true) -> bool;
+    virtual auto bulk_read_once(void* data, size_t size, int* actual_length, int timeout_ms,
+                                int max_attempts = USB_RETRY_COUNT, bool log_failures = true) -> bool;
+    virtual auto send_empty_transfer() -> bool;
 
   public:
     UsbDevice() = default;
@@ -129,8 +132,9 @@ class UsbDevice {
     auto request_pit(PitTable& pit_table) -> bool;
     auto send_pit(const std::vector<unsigned char>& pit_data) -> bool;
     auto receive_pit_table(PitTable& pit_table) -> bool;
-    auto flash_partition_stream(std::istream& stream, uint64_t size, const PitEntry& pit_entry,
-                                bool large_partition, bool efs_clear = false, bool boot_update = false) -> bool;
+    virtual auto flash_partition_stream(std::istream& stream, uint64_t size, const PitEntry& pit_entry,
+                                        bool large_partition, bool efs_clear = false,
+                                        bool boot_update = false) -> bool;
     // device_touched is set to true once the bootloader has been put into compressed mode (or a reply
     // to that request was lost). If it is still false after a failure, nothing was sent that changes the
     // session state and the caller may retry through the uncompressed path.
@@ -142,7 +146,7 @@ class UsbDevice {
     auto notify_total_bytes(uint64_t total) -> bool;
 
     [[nodiscard]] auto get_device_type() const -> const std::string& { return device_type_str; }
-    [[nodiscard]] auto supports_compressed() const -> bool { return odin_supports_compressed; }
+    [[nodiscard]] virtual auto supports_compressed() const -> bool { return odin_supports_compressed; }
 
     static auto list_download_devices() -> std::vector<std::string>;
     static auto list_download_devices(const UsbSelectionCriteria& criteria) -> std::vector<std::string>;

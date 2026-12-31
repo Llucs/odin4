@@ -153,7 +153,9 @@ if(ODIN4_BUILD_TESTS)
         tests/test_pit_match.cpp
         tests/test_pit_parse.cpp
         tests/test_tar_parse.cpp
+        tests/test_lz4_sequences.cpp
         src/protocol/pit_parse.cpp
+        src/usb/lz4_sequences.cpp
         src/firmware/tar_parse.cpp
         src/core/logger.cpp
     )
@@ -163,7 +165,7 @@ if(ODIN4_BUILD_TESTS)
     target_include_directories(odin4_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_include_directories(odin4_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_include_directories(odin4_tests PRIVATE ${LIBUSB_INCLUDE_DIRS})
-    target_link_libraries(odin4_tests PRIVATE ${LIBUSB_LIBRARIES})
+    target_link_libraries(odin4_tests PRIVATE ${LIBUSB_LIBRARIES} lz4_lib)
     target_compile_options(odin4_tests PRIVATE -Wall -Wextra -Wno-cast-function-type)
     
     add_test(NAME odin4_tests COMMAND $<TARGET_FILE:odin4_tests>)
@@ -175,6 +177,7 @@ if(ODIN4_BUILD_TESTS)
         tests/main.cpp
         tests/test_framework.h
         tests/test_firmware_package.cpp
+        tests/test_fake_bootloader.cpp
     )
     target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)

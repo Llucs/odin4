@@ -12,6 +12,10 @@ auto check_md5_signature(const std::string& file_path) -> bool;
 auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const std::string& out_path,
                             uint64_t* decompressed_size = nullptr) -> bool;
 
+// Whether the free space a filesystem reports covers one decompressed entry plus the margin the
+// fallback needs while it writes. Kept separate from the filesystem call so it can be tested.
+auto temp_space_is_enough(uint64_t available, uint64_t needed) -> bool;
+
 // Which checks a validation pass (do_flash=false) performs. FileOnly is
 // everything that does not need the device (MD5, TAR structure including
 // a proper end-of-archive, LZ4 integrity) and runs before the handshake,
