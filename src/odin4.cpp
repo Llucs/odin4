@@ -32,7 +32,7 @@
 // Version number only. The short git SHA of the commit being built is supplied by CMake as the
 // ODIN4_GIT_SHA compile definition, so a git checkout reports "<version>-<sha>" and a source
 // tarball reports "<version>". Keep the composition in sync with cmake/odin4_version.cmake.
-#define ODIN4_VERSION "7.8.4"
+#define ODIN4_VERSION "7.8.5"
 
 #if defined(ODIN4_GIT_SHA)
 #define ODIN4_VERSION_STRING ODIN4_VERSION "-" ODIN4_GIT_SHA
