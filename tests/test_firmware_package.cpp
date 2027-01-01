@@ -285,6 +285,53 @@ void test_FirmwarePackage_FileOnlySkipsPitMatch() {
     EXPECT_TRUE(pit_rc != ExitCode::Success);
 }
 
+void test_FirmwarePackage_TransferBytesAreTheDecompressedSizes() {
+    // The device is told how many bytes it will receive. LZ4 entries travel decompressed, so the
+    // total has to count the image, not the frame: counting the .tar files made the on-device
+    // progress run past 100% (#315).
+    const std::string payload(100000, 'L');
+    const std::string tar = tar_entry("boot.img", std::string(4096, 'R')) +
+                            tar_entry("recovery.img.lz4", lz4_frame(payload)) + tar_end();
+    const std::string path = write_temp(tar);
+    UsbDevice usb;
+    const PitTable table = make_table();
+    uint64_t transferred = 0;
+    const ExitCode rc = process_tar_file(path, usb, table, false, false, false, false, nullptr,
+                                         TarValidation::FileOnly, &transferred);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(rc == ExitCode::Success);
+    EXPECT_EQ(transferred, static_cast<uint64_t>(4096 + payload.size()));
+}
+
+void test_FirmwarePackage_TransferBytesSkipPackageMetadata() {
+    const std::string tar = tar_entry("meta-data/fota.zip", std::string(1000, 'F')) +
+                            tar_entry("boot.img", std::string(4096, 'R')) + tar_end();
+    const std::string path = write_temp(tar);
+    UsbDevice usb;
+    const PitTable table = make_table();
+    uint64_t transferred = 0;
+    const ExitCode rc = process_tar_file(path, usb, table, false, false, false, false, nullptr,
+                                         TarValidation::FileOnly, &transferred);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(rc == ExitCode::Success);
+    EXPECT_EQ(transferred, static_cast<uint64_t>(4096));
+}
+
+void test_FirmwarePackage_TransferBytesCountWholeFrameWithShortBlocks() {
+    // A frame with a short block in the middle is flashed through the uncompressed path, so its
+    // contribution is the whole decompressed size the frame declares.
+    const std::string tar = tar_entry("boot.img.lz4", short_middle_block_frame()) + tar_end();
+    const std::string path = write_temp(tar);
+    UsbDevice usb;
+    const PitTable table = make_table();
+    uint64_t transferred = 0;
+    const ExitCode rc = process_tar_file(path, usb, table, false, false, false, false, nullptr,
+                                         TarValidation::FileOnly, &transferred);
+    std::filesystem::remove(path);
+    EXPECT_TRUE(rc == ExitCode::Success);
+    EXPECT_EQ(transferred, static_cast<uint64_t>(3 * 1024 * 1024));
+}
+
 REGISTER_TEST(FirmwarePackage, ValidArchivePasses);
 REGISTER_TEST(FirmwarePackage, TruncatedArchiveRejected);
 REGISTER_TEST(FirmwarePackage, DataAfterEndMarkerRejected);
@@ -298,6 +345,9 @@ REGISTER_TEST(FirmwarePackage, TruncatedAtEntryBoundaryRejected);
 REGISTER_TEST(FirmwarePackage, EmptyRawImageRejected);
 REGISTER_TEST(FirmwarePackage, EmptyLz4ImageRejected);
 REGISTER_TEST(FirmwarePackage, Lz4TrailingBytesRejected);
+REGISTER_TEST(FirmwarePackage, TransferBytesAreTheDecompressedSizes);
+REGISTER_TEST(FirmwarePackage, TransferBytesSkipPackageMetadata);
+REGISTER_TEST(FirmwarePackage, TransferBytesCountWholeFrameWithShortBlocks);
 REGISTER_TEST(FirmwarePackage, Lz4MissingEndMarkerRejected);
 REGISTER_TEST(FirmwarePackage, TarMd5ValidPasses);
 REGISTER_TEST(FirmwarePackage, TarMd5MismatchRejected);

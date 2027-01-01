@@ -32,7 +32,7 @@
 // Version number only. The short git SHA of the commit being built is supplied by CMake as the
 // ODIN4_GIT_SHA compile definition, so a git checkout reports "<version>-<sha>" and a source
 // tarball reports "<version>". Keep the composition in sync with cmake/odin4_version.cmake.
-#define ODIN4_VERSION "7.9.1"
+#define ODIN4_VERSION "7.9.2"
 
 #if defined(ODIN4_GIT_SHA)
 #define ODIN4_VERSION_STRING ODIN4_VERSION "-" ODIN4_GIT_SHA
@@ -181,6 +181,12 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
     const std::vector<std::pair<std::string, std::string>> archives = {
         {"BL", cfg.bootloader}, {"AP", cfg.ap}, {"CP", cfg.cp}, {"CSC", cfg.csc}, {"UMS", cfg.ums}};
 
+    // Bytes each archive will actually send, filled by the validation pass below. The total the
+    // device shows as progress has to be the transferred size: LZ4 entries are sent decompressed, so
+    // the size of the .tar files undercounts what the device receives and its progress runs past
+    // 100% before the flash ends.
+    std::vector<uint64_t> archive_transfer_bytes(archives.size(), 0);
+
     // File validation first, before the device is even opened: MD5, TAR
     // structure and LZ4 integrity on multi-GB firmware can take minutes,
     // and the bootloader should not sit in an open session (or a
@@ -188,12 +194,14 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
     if (has_any_firmware_files(cfg)) {
         log_info("Validating firmware files...");
         const PitTable no_pit;
-        for (const auto& item : archives) {
+        for (std::size_t archive_index = 0; archive_index < archives.size(); ++archive_index) {
+            const auto& item = archives[archive_index];
             if (item.second.empty()) {
                 continue;
             }
             ExitCode rc = process_tar_file(item.second, usb, no_pit, false, cfg.allow_unknown, cfg.efs_clear,
-                                           cfg.boot_update, nullptr, TarValidation::FileOnly);
+                                           cfg.boot_update, nullptr, TarValidation::FileOnly,
+                                           &archive_transfer_bytes[archive_index]);
             if (rc != ExitCode::Success) {
                 log_error("Firmware validation failed; nothing was flashed.");
                 return to_public_exit_code(rc);
@@ -247,13 +255,14 @@ static auto run_for_device(const OdinConfig& cfg) -> OdinExitCode {
         // Same order as Heimdall (FlashAction::Execute): total transfer size first, then the PIT.
         {
             uint64_t total_bytes = 0;
-            for (const auto& item : archives) {
-                if (item.second.empty()) continue;
-                std::error_code ec;
-                auto sz = std::filesystem::file_size(item.second, ec);
-                if (!ec) total_bytes += sz;
+            for (const auto& archive_bytes : archive_transfer_bytes) {
+                total_bytes += archive_bytes;
             }
-            if (total_bytes > 0 && !usb.notify_total_bytes(total_bytes)) {
+            if (total_bytes == 0) {
+                // Nothing to send (every archive held only package metadata); keep the old behaviour
+                // of skipping the notification rather than telling the device the total is zero.
+                log_verbose("No flashable entry found in the archives; not sending a session total.");
+            } else if (!usb.notify_total_bytes(total_bytes)) {
                 log_error("Failed to send total bytes to device.");
                 usb.end_session();
                 return OdinExitCode::Protocol;
