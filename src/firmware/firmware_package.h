@@ -28,10 +28,15 @@ enum class TarValidation { Full, FileOnly, PitOnly };
 // partition appearing in two archives warns (the later archive wins, as
 // before) instead of failing, while a duplicate inside one archive is an
 // error.
+// transfer_bytes, when given, receives the bytes a flash of this archive will actually send: the
+// decompressed size of every LZ4 entry and the data size of every raw entry, with the package
+// metadata left out. The FileOnly pass (what a flash runs before the handshake) fills it, which is
+// where the session total comes from.
 auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const PitTable& pit_table,
                       bool do_flash = true, bool allow_unknown = false,
                       bool efs_clear = false, bool boot_update = false,
                       std::unordered_set<uint32_t>* shared_partition_ids = nullptr,
-                      TarValidation validation = TarValidation::Full) -> ExitCode;
+                      TarValidation validation = TarValidation::Full,
+                      uint64_t* transfer_bytes = nullptr) -> ExitCode;
 
 #endif // FIRMWARE_PACKAGE_H

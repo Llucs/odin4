@@ -511,7 +511,8 @@ auto decompress_lz4_to_file(std::ifstream& file, uint64_t compressed_size, const
 
 // Every check an LZ4 entry must pass before the device is touched. The stream must be at the start
 // of the entry; the caller seeks past it afterwards.
-static auto validate_lz4_entry(std::ifstream& file, uint64_t data_size, const std::string& filename) -> ExitCode {
+static auto validate_lz4_entry(std::ifstream& file, uint64_t data_size, const std::string& filename,
+                              uint64_t* decompressed_out = nullptr) -> ExitCode {
     uint64_t decompressed_size = 0;
     // Validation pass: check the LZ4 frame before anything is flashed, not halfway
     // through writing the partition. Frames the compressed path can use are checked
@@ -532,6 +533,7 @@ static auto validate_lz4_entry(std::ifstream& file, uint64_t data_size, const st
         log_error("LZ4 entry decompresses to zero bytes: " + filename);
         return ExitCode::Firmware;
     }
+    if (decompressed_out != nullptr) *decompressed_out = decompressed_size;
     if (!has_temp_space_for(decompressed_size)) {
         std::error_code space_ec;
         log_error("Not enough free space in " +
@@ -545,7 +547,8 @@ static auto validate_lz4_entry(std::ifstream& file, uint64_t data_size, const st
 
 auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const PitTable& pit_table, bool do_flash,
                       bool allow_unknown, bool efs_clear, bool boot_update,
-                      std::unordered_set<uint32_t>* shared_partition_ids, TarValidation validation) -> ExitCode {
+                      std::unordered_set<uint32_t>* shared_partition_ids, TarValidation validation,
+                      uint64_t* transfer_bytes) -> ExitCode {
     // End-to-end TAR processing entry point:
     //  1) validate archive integrity (TAR/MD5),
     //  2) enumerate and validate package entries against PIT/partition policy,
@@ -802,10 +805,13 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 return ExitCode::Firmware;
             }
             if (ends_with_case_insensitive(to_lower_copy(basename), ".lz4")) {
-                const ExitCode lz4_rc = validate_lz4_entry(file, data_size, filename);
+                uint64_t decompressed_size = 0;
+                const ExitCode lz4_rc = validate_lz4_entry(file, data_size, filename, &decompressed_size);
                 if (lz4_rc != ExitCode::Success) {
                     return lz4_rc;
                 }
+                // What the flash will send for this entry is the decompressed image, not the frame.
+                if (transfer_bytes != nullptr) *transfer_bytes += decompressed_size;
                 file.clear();
                 file.seekg(static_cast<std::streamoff>(data_start + data_size));
                 if (!file) {
@@ -817,6 +823,7 @@ auto process_tar_file(const std::string& tar_path, UsbDevice& usb_device, const 
                 if (ec != ExitCode::Success) {
                     return ec;
                 }
+                if (transfer_bytes != nullptr) *transfer_bytes += data_size;
                 // skip_entry_data consumed the padding too.
                 ++flashable_entries;
                 continue;
