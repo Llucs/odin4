@@ -83,9 +83,16 @@ auto UsbDevice::bulk_write_all(const void* data, size_t size, int timeout_ms, bo
                                            clamp_size_to_int(to_send), &actual_length, timeout_ms);
             if (actual_length > 0) offset += static_cast<size_t>(actual_length);
             if (err != 0) {
-                if (err == LIBUSB_ERROR_NO_DEVICE) return false;
+                if (err == LIBUSB_ERROR_NO_DEVICE) {
+                    log_error(std::format("USB bulk write failed after {} of {} bytes: the device is gone", offset, size), err);
+                    return false;
+                }
                 if (err == LIBUSB_ERROR_PIPE) (void) libusb_clear_halt(handle, endpoint_out);
                 if (err == LIBUSB_ERROR_PIPE || err == LIBUSB_ERROR_TIMEOUT) max_chunk_bytes = 0x4000;
+                // A silent failure here is why a stalled endpoint used to surface only as a generic
+                // "Sequence N of M failed": report the libusb reason and how much went through.
+                log_error(std::format("USB bulk write failed after {} of {} bytes (attempt {} of {})", offset, size,
+                                      attempt + 1, USB_RETRY_COUNT), err);
                 break;
             }
             if (actual_length <= 0) break;

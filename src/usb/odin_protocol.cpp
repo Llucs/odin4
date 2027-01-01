@@ -54,6 +54,20 @@ auto build_end_sequence_payload(const PitEntry& pit_entry, uint32_t size, uint32
     return payload;
 }
 
+// A short hex preview of a device reply, so a failure line says what the device actually sent
+// without needing --debug.
+auto reply_preview(const std::vector<unsigned char>& rsp, size_t max_bytes = 16) -> std::string {
+    const size_t count = std::min(rsp.size(), max_bytes);
+    std::string out;
+    out.reserve(count * 3);
+    for (size_t i = 0; i < count; ++i) {
+        if (i != 0) out += ' ';
+        out += std::format("{:02X}", rsp[i]);
+    }
+    if (rsp.size() > count) out += " ...";
+    return out;
+}
+
 } // anonymous namespace
 
 auto UsbDevice::begin_session() -> bool {
@@ -132,13 +146,24 @@ auto UsbDevice::odin_send_request(uint32_t cmd, uint32_t subcmd, const void* pay
 
 auto UsbDevice::odin_command(uint32_t cmd, uint32_t subcmd, const void* payload, size_t payload_size,
                              std::vector<unsigned char>& rsp, int timeout_ms, int read_attempts) -> bool {
-    if (!odin_send_request(cmd, subcmd, payload, payload_size)) return false;
+    if (!odin_send_request(cmd, subcmd, payload, payload_size)) {
+        log_error(std::format("Command 0x{:02X}/0x{:02X} could not be sent", cmd, subcmd));
+        return false;
+    }
 
     rsp.assign(512, 0);
     int read_len = 0;
-    if (!bulk_read_once(rsp.data(), rsp.size(), &read_len, timeout_ms, read_attempts)) return false;
+    if (!bulk_read_once(rsp.data(), rsp.size(), &read_len, timeout_ms, read_attempts)) {
+        // bulk_read_once logs the libusb error; naming the request that went unanswered is what says
+        // which step of the flash stopped, since a stalled endpoint otherwise surfaces only as a
+        // generic failure from the caller.
+        log_error(std::format("No reply to command 0x{:02X}/0x{:02X} (waited {} ms)", cmd, subcmd, timeout_ms));
+        return false;
+    }
     if (read_len < 8) {
-        log_error(std::format("Odin response size mismatch: {}", read_len));
+        log_error(std::format("Odin response size mismatch for command 0x{:02X}/0x{:02X}: {} bytes", cmd, subcmd,
+                              read_len));
+        log_hexdump("Response", rsp.data(), static_cast<size_t>(read_len));
         return false;
     }
     rsp.resize(read_len);
@@ -181,7 +206,11 @@ auto UsbDevice::receive_empty_transfer() -> bool {
 
 auto UsbDevice::odin_fail_check(const std::vector<unsigned char>& rsp, const std::string& context,
                                 int32_t expected_id, bool require_zero_ack) -> bool {
-    if (rsp.size() < 8) return false;
+    if (rsp.size() < 8) {
+        log_error(std::format("{} failed: reply is {} bytes, expected at least 8 (reply {})", context, rsp.size(),
+                              reply_preview(rsp)));
+        return false;
+    }
 
     int32_t id = 0;
     int32_t code = 0;
@@ -191,15 +220,15 @@ auto UsbDevice::odin_fail_check(const std::vector<unsigned char>& rsp, const std
     code = static_cast<int32_t>(le32toh(static_cast<uint32_t>(code)));
 
     if (id == BOOTLOADER_FAIL) {
-        log_error(std::format("{} failed with BOOTLOADER_FAIL (code={})", context, code));
+        log_error(std::format("{} failed with BOOTLOADER_FAIL (code={}, reply {})", context, code, reply_preview(rsp)));
         return false;
     }
 
     // Heimdall rejects any reply whose id is not the one it expects. Without this a stale or
     // out-of-order reply would be taken for the answer to the current request.
     if (id != expected_id) {
-        log_error(std::format("{} failed: unexpected id 0x{:08X}, expected 0x{:08X}", context,
-                              static_cast<uint32_t>(id), static_cast<uint32_t>(expected_id)));
+        log_error(std::format("{} failed: unexpected id 0x{:08X}, expected 0x{:08X} (reply {})", context,
+                              static_cast<uint32_t>(id), static_cast<uint32_t>(expected_id), reply_preview(rsp)));
         return false;
     }
 
@@ -214,12 +243,12 @@ auto UsbDevice::odin_fail_check(const std::vector<unsigned char>& rsp, const std
         case -2: suffix = " (WP)"; break;
         default: break;
         }
-        log_error(std::format("{} failed with code {}{}", context, code, suffix));
+        log_error(std::format("{} failed with code {}{} (reply {})", context, code, suffix, reply_preview(rsp)));
         return false;
     }
 
     if (require_zero_ack && code != 0) {
-        log_error(std::format("{} failed: unexpected ack {}, expected 0", context, code));
+        log_error(std::format("{} failed: unexpected ack {}, expected 0 (reply {})", context, code, reply_preview(rsp)));
         return false;
     }
 
@@ -362,7 +391,9 @@ auto UsbDevice::odin_end_sequence_flash_compressed(const PitEntry& pit_entry, ui
     const std::vector<unsigned char> payload =
         build_end_sequence_payload(pit_entry, compressed_size, is_last, efs_clear, boot_update);
 
-    send_empty_transfer();
+    if (!send_empty_transfer()) {
+        log_warn("Empty transfer before the end-of-compressed-sequence request failed; continuing");
+    }
 
     if (!odin_command(0x66, 0x07, payload.data(), payload.size(), rsp, odin_flash_timeout_ms)) return false;
 
@@ -374,12 +405,22 @@ auto UsbDevice::odin_send_file_part_and_ack(const unsigned char* data, size_t si
     // Heimdall (SendFile) puts the empty transfer *before* every part except the first of a sequence and
     // none after it; the end-of-sequence request then carries its own before/after pair.
     if (zlp_before) send_empty_transfer();
-    if (!bulk_write_all(data, size, odin_flash_timeout_ms, /*terminate_with_zlp=*/false)) return false;
+    if (!bulk_write_all(data, size, odin_flash_timeout_ms, /*terminate_with_zlp=*/false)) {
+        log_error(std::format("File part {} of the sequence could not be written", expected_index));
+        return false;
+    }
 
     std::vector<unsigned char> rsp(8, 0);
     int actual = 0;
-    if (!bulk_read_once(rsp.data(), rsp.size(), &actual, odin_flash_timeout_ms)) return false;
-    if (actual != 8) return false;
+    if (!bulk_read_once(rsp.data(), rsp.size(), &actual, odin_flash_timeout_ms)) {
+        log_error(std::format("No reply to file part {}", expected_index));
+        return false;
+    }
+    if (actual != 8) {
+        log_error(std::format("File part {} reply is {} bytes, expected 8", expected_index, actual));
+        log_hexdump("File part reply", rsp.data(), static_cast<size_t>(std::clamp(actual, 0, 8)));
+        return false;
+    }
     // The part reply echoes id 0 (Heimdall: kResponseTypeSendFilePart) with the part index in the ack.
     if (!odin_fail_check(rsp, "SendFilePart", 0x00)) return false;
 
@@ -400,7 +441,9 @@ auto UsbDevice::odin_end_sequence_flash(const PitEntry& pit_entry, uint32_t real
     const std::vector<unsigned char> payload =
         build_end_sequence_payload(pit_entry, real_size, is_last, efs_clear, boot_update);
 
-    send_empty_transfer();
+    if (!send_empty_transfer()) {
+        log_warn("Empty transfer before the end-of-sequence request failed; continuing");
+    }
 
     if (!odin_command(0x66, 0x03, payload.data(), payload.size(), rsp, odin_flash_timeout_ms)) return false;
 
@@ -537,7 +580,11 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
                             (aligned_size % static_cast<uint32_t>(odin_flash_packet_size));
         }
 
-        if (!odin_request_sequence_flash(aligned_size)) return false;
+        if (!odin_request_sequence_flash(aligned_size)) {
+            log_error(std::format("Sequence {} of {} could not start ({} bytes, {} of {} bytes sent so far)", i + 1,
+                                  sequences, aligned_size, total_sent, size));
+            return false;
+        }
 
         const uint32_t parts = aligned_size / static_cast<uint32_t>(odin_flash_packet_size);
         uint32_t expected_index = 0;
@@ -550,16 +597,27 @@ auto UsbDevice::flash_partition_stream(std::istream& stream, uint64_t size, cons
 
             if (to_read > 0) {
                 stream.read(reinterpret_cast<char*>(part.data()), static_cast<std::streamsize>(to_read));
-                if (static_cast<size_t>(stream.gcount()) != to_read) return false;
+                if (static_cast<size_t>(stream.gcount()) != to_read) {
+                    log_error(std::format("Sequence {} of {}, file part {}: image stream ended after {} of {} bytes",
+                                          i + 1, sequences, j + 1, static_cast<size_t>(stream.gcount()), to_read));
+                    return false;
+                }
             }
 
-            if (!odin_send_file_part_and_ack(part.data(), part.size(), expected_index, /*zlp_before=*/j > 0)) return false;
+            if (!odin_send_file_part_and_ack(part.data(), part.size(), expected_index, /*zlp_before=*/j > 0)) {
+                // The data of this part may already have been written; only the parts before it are
+                // known to be acknowledged, so say that instead of claiming a sent byte count.
+                log_error(std::format("Sequence {} of {}, file part {} of {} failed ({} of {} bytes acknowledged)", i + 1,
+                                      sequences, j + 1, parts, total_sent, size));
+                return false;
+            }
             ++expected_index;
             total_sent += static_cast<uint64_t>(to_read);
         }
 
         if (!odin_end_sequence_flash(pit_entry, real_size, last ? 1U : 0U, efs_clear, boot_update)) {
-            log_error(std::format("Sequence {} of {} failed ({} bytes)", i + 1, sequences, real_size));
+            log_error(std::format("Sequence {} of {} failed after {} of {} bytes (this sequence {} bytes)", i + 1,
+                                  sequences, total_sent, size, real_size));
             return false;
         }
     }
@@ -651,23 +709,40 @@ auto UsbDevice::flash_partition_stream_compressed(std::istream& stream, uint64_t
             if (device_touched != nullptr) *device_touched = true;
         }
 
-        if (!odin_request_sequence_flash_compressed(static_cast<uint32_t>(seq_size), seq_decomp)) return false;
+        if (!odin_request_sequence_flash_compressed(static_cast<uint32_t>(seq_size), seq_decomp)) {
+            log_error(std::format("Compressed sequence {} of {} could not start ({} compressed, {} decompressed bytes)",
+                                  i + 1, sequences.size(), seq_size, seq_decomp));
+            return false;
+        }
 
         uint64_t remaining = seq_size;
         uint32_t expected_index = 0;
         while (remaining > 0) {
             const size_t to_read = static_cast<size_t>(std::min<uint64_t>(remaining, buf.size()));
             stream.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(to_read));
-            if (static_cast<size_t>(stream.gcount()) != to_read) return false;
+            if (static_cast<size_t>(stream.gcount()) != to_read) {
+                log_error(std::format("Compressed sequence {} of {}, file part {}: image stream ended after {} of {} bytes",
+                                      i + 1, sequences.size(), expected_index + 1,
+                                      static_cast<size_t>(stream.gcount()), to_read));
+                return false;
+            }
 
             std::fill(buf.begin() + static_cast<ptrdiff_t>(to_read), buf.end(), 0);
 
-            if (!odin_send_file_part_and_ack(buf.data(), buf.size(), expected_index, /*zlp_before=*/expected_index > 0)) return false;
+            if (!odin_send_file_part_and_ack(buf.data(), buf.size(), expected_index, /*zlp_before=*/expected_index > 0)) {
+                log_error(std::format("Compressed sequence {} of {}, file part {} failed ({} of {} compressed bytes acknowledged)",
+                                      i + 1, sequences.size(), expected_index + 1, seq_size - remaining, seq_size));
+                return false;
+            }
             ++expected_index;
             remaining -= to_read;
         }
 
-        if (!odin_end_sequence_flash_compressed(pit_entry, seq_decomp, last ? 1U : 0U, efs_clear, boot_update)) return false;
+        if (!odin_end_sequence_flash_compressed(pit_entry, seq_decomp, last ? 1U : 0U, efs_clear, boot_update)) {
+            log_error(std::format("Compressed sequence {} of {} failed ({} compressed, {} decompressed bytes)", i + 1,
+                                  sequences.size(), seq_size, seq_decomp));
+            return false;
+        }
     }
 
     // Leave the stream at the end of the archive entry: the caller continues with the entry padding

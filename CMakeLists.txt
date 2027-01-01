@@ -178,6 +178,7 @@ if(ODIN4_BUILD_TESTS)
         tests/test_framework.h
         tests/test_firmware_package.cpp
         tests/test_fake_bootloader.cpp
+        tests/test_flash_logging.cpp
     )
     target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/include)
     target_include_directories(odin4_firmware_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
